@@ -65,6 +65,10 @@ export interface ClientLeadData {
   // viaja por este tipo a propósito (decisión del negocio, se mantiene
   // siempre oculto del broker).
   fundingStage?: string;
+  // Solo Reparación de Crédito — estado de la cuenta de monitoreo del
+  // cliente (dato manual de staff, ver lib/services/case-status.ts). A
+  // diferencia del prestamista de arriba, este SÍ es visible para el broker.
+  monitoringStatus?: string;
   // "ghl_sync": contacto crudo importado de la subcuenta GHL del broker
   // (pestaña "Mis Clientes (CRM)") — NO es una solicitud de servicio real,
   // aunque se guarde en la misma subcolección. El Master Feed de Casos

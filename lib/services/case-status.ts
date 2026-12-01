@@ -113,6 +113,29 @@ export function isValidFundingStage(value: string | undefined): value is Funding
   return !!value && (VALID_FUNDING_STAGES as string[]).includes(value);
 }
 
+// Estado de la cuenta de monitoreo de crédito del cliente (Credit Hero Score,
+// IdentityIQ, SmartCredit, MyScoreIQ, MyFreeScoreNow, PrivacyGuard) — SOLO
+// Reparación de Crédito. CRC nunca expone esto por API (su vocabulario de
+// "type" describe el caso de disputa, no la suscripción del cliente con el
+// tercero), así que es un dato 100% manual que captura el staff cuando se
+// entera. A diferencia del prestamista de Financiamiento (que se mantiene
+// oculto), este campo SÍ es visible para el broker — Fernando pidió
+// explícitamente poder avisarle siempre que la cuenta de su cliente quedó
+// inactiva/sin pagar.
+export type MonitoringPlatformStatus = "active" | "inactive" | "unknown";
+
+export const VALID_MONITORING_STATUSES: MonitoringPlatformStatus[] = ["active", "inactive", "unknown"];
+
+export const MONITORING_STATUS_META: Record<MonitoringPlatformStatus, StatusMeta> = {
+  active: { label: "Cuenta Activa", color: "text-emerald-400", bg: "bg-emerald-500/10", border: "border-emerald-500/30" },
+  inactive: { label: "Cuenta Inactiva / Sin Pagar", color: "text-red-400", bg: "bg-red-500/10", border: "border-red-500/30" },
+  unknown: { label: "Sin Verificar", color: "text-gray-400", bg: "bg-gray-500/10", border: "border-gray-500/30" }
+};
+
+export function isValidMonitoringStatus(value: string | undefined): value is MonitoringPlatformStatus {
+  return !!value && (VALID_MONITORING_STATUSES as string[]).includes(value);
+}
+
 interface RawCaseStatus {
   status?: string;
   syncStatus?: string;

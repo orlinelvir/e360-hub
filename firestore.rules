@@ -81,7 +81,7 @@ service cloud.firestore {
         allow create: if isOwner(userId) || (isAuthenticated() && getRole() == 'admin');
 
         allow update: if (isOwner(userId)
-            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'adminNotes', 'fundingStage']))
+            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'adminNotes', 'fundingStage', 'monitoringStatus', 'monitoringStatusUpdatedAt']))
           || (isAuthenticated() && getRole() == 'admin');
 
         allow delete: if isAuthenticated() && getRole() == 'admin';

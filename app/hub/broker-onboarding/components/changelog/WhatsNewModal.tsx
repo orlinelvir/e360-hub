@@ -41,7 +41,9 @@ import {
   Image as ImageIcon,
   Archive,
   Bot,
-  ScrollText
+  ScrollText,
+  CreditCard,
+  ShieldAlert
 } from "lucide-react";
 import { ChangelogEntry } from "@/lib/changelog";
 
@@ -82,7 +84,9 @@ const ICON_MAP: Record<string, typeof Sparkles> = {
   ImageIcon,
   Archive,
   Bot,
-  ScrollText
+  ScrollText,
+  CreditCard,
+  ShieldAlert
 };
 
 export default function WhatsNewModal() {

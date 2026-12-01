@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type { QueryDocumentSnapshot } from "firebase-admin/firestore";
 import { adminDb } from "@/lib/firebase-admin";
 import { createNotification } from "@/lib/services/notification-service";
+import { sendFeeOverdueReminderEmail } from "@/lib/email/send";
 import { CREDIT_REPAIR_PAYMENT_LINK } from "@/lib/credit-repair-cloud";
 
 // "Duración de 6 a 12 meses" según data/services.ts — pasado ese punto se asume
@@ -9,6 +10,18 @@ import { CREDIT_REPAIR_PAYMENT_LINK } from "@/lib/credit-repair-cloud";
 const ROUND_INTERVAL_DAYS = 30;
 const MAX_AUTO_ROUNDS = 12;
 const FEE_AMOUNT = 10;
+
+// Recordatorio escalonado sobre rondas YA creadas que siguen sin pagarse —
+// antes la única señal era una notificación in-app una sola vez, al crear la
+// ronda; muchos brokers la ignoraban y nunca más se les volvía a avisar.
+// Se revisa de mayor a menor umbral para no mandar 2 correos de golpe si el
+// cron no corrió un día (ej. si pasó de 6 a 15 días sin correr, manda
+// directo el de etapa 2, no el 1 seguido del 2).
+const REMINDER_THRESHOLDS: { days: number; stage: 1 | 2 | 3 }[] = [
+  { days: 21, stage: 3 },
+  { days: 14, stage: 2 },
+  { days: 7, stage: 1 }
+];
 
 /**
  * Cron diario (ver vercel.json) que avanza la ronda de seguimiento mensual de
@@ -100,12 +113,83 @@ export async function GET(request: Request) {
           message: `Reparación de Crédito · ${clientName}: ronda ${nextRoundNumber} lista. Recuerda pagar a E360 el fee de $${FEE_AMOUNT}.`,
           link: "clientes"
         });
+
+        // Antes esto era solo in-app — "correos muy básicos" era justo la
+        // queja de Fernando: ni siquiera había correo en este momento.
+        const brokerSnap = await adminDb.collection("brokers").doc(brokerId).get();
+        const brokerEmail = brokerSnap.data()?.email || "";
+        if (brokerEmail) {
+          await sendFeeOverdueReminderEmail({
+            brokerEmail,
+            brokerName: brokerSnap.data()?.displayName || brokerSnap.data()?.name || "Broker",
+            clientName,
+            roundNumber: nextRoundNumber,
+            stage: 0,
+            paymentLink: CREDIT_REPAIR_PAYMENT_LINK
+          });
+        }
       }
 
       created.push({ leadId, roundNumber: nextRoundNumber });
     }
 
-    return NextResponse.json({ checked: byLead.size, created: created.length, details: created });
+    // Recordatorios escalonados sobre rondas que siguen "pending_review" —
+    // corre sobre TODAS las rondas pendientes (no solo las recién creadas
+    // arriba), por eso es un segundo paso sobre el mismo `snap` ya leído.
+    const escalated: { leadId: string; stage: number }[] = [];
+
+    for (const roundDoc of snap.docs) {
+      const round = roundDoc.data();
+      if (round.status !== "pending_review") continue;
+
+      const createdAtMs = new Date(round.createdAt).getTime();
+      if (Number.isNaN(createdAtMs)) continue;
+      const daysSince = (now - createdAtMs) / (1000 * 60 * 60 * 24);
+
+      const alreadySentStage = Number(round.reminderStage) || 0;
+      const dueThreshold = REMINDER_THRESHOLDS.find((t) => daysSince >= t.days && alreadySentStage < t.stage);
+      if (!dueThreshold) continue;
+
+      const clientRef = roundDoc.ref.parent.parent;
+      if (!clientRef) continue;
+      const clientSnap = await clientRef.get();
+      if (!clientSnap.exists) continue;
+      const clientData = clientSnap.data() || {};
+      const brokerId = (round.brokerId as string) || (clientData.brokerId as string);
+      const clientName = (clientData.name as string) || "Cliente";
+      if (!brokerId) continue;
+
+      await roundDoc.ref.update({ reminderStage: dueThreshold.stage });
+
+      await createNotification(brokerId, {
+        title: dueThreshold.stage === 3 ? "Fee pendiente — urgente" : "Recordatorio de fee pendiente",
+        message: `Reparación de Crédito · ${clientName}: la ronda ${round.roundNumber} sigue sin pagarse ($${FEE_AMOUNT}).`,
+        link: "clientes"
+      });
+
+      const brokerSnap = await adminDb.collection("brokers").doc(brokerId).get();
+      const brokerEmail = brokerSnap.data()?.email || "";
+      if (brokerEmail) {
+        await sendFeeOverdueReminderEmail({
+          brokerEmail,
+          brokerName: brokerSnap.data()?.displayName || brokerSnap.data()?.name || "Broker",
+          clientName,
+          roundNumber: round.roundNumber,
+          stage: dueThreshold.stage,
+          paymentLink: CREDIT_REPAIR_PAYMENT_LINK
+        });
+      }
+
+      escalated.push({ leadId: round.leadId, stage: dueThreshold.stage });
+    }
+
+    return NextResponse.json({
+      checked: byLead.size,
+      created: created.length,
+      details: created,
+      escalated: escalated.length,
+      escalationDetails: escalated
+    });
   } catch (error) {
     console.error("Error en cron de rondas mensuales de Reparación de Crédito:", error);
     return NextResponse.json({ error: "Error al procesar rondas mensuales" }, { status: 500 });

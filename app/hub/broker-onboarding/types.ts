@@ -59,6 +59,10 @@ export interface ClientLead {
   // lib/services/case-status.ts). El nombre del prestamista en sí NUNCA
   // viaja por este tipo a propósito — se mantiene siempre oculto del broker.
   fundingStage?: string;
+  // Solo Reparación de Crédito — estado de la cuenta de monitoreo del
+  // cliente (dato manual de staff). A diferencia del prestamista de arriba,
+  // este SÍ es visible para el broker.
+  monitoringStatus?: string;
 }
 
 // Secuencia de citas de onboarding de un broker nuevo (Ventas -> Onboarding Básico

@@ -558,6 +558,24 @@ export const CHANGELOG: ChangelogEntry[] = [
     title: "Nuevo: Generador de Guiones",
     description: "Llena los datos que ya te dio tu cliente (servicio, ciudad, monto, crédito, etc.) y genera un guion de llamada completo adaptado a su caso — o genera un paquete de marketing completo (ganchos, flyer, video, VSL, página de funnel y seguimiento de CRM) para el servicio y cliente ideal que elijas. Todo listo para copiar con un clic.",
     tabHint: "Guiones de Venta"
+  },
+  {
+    id: 59,
+    date: "2026-12-01",
+    audience: "broker",
+    icon: "CreditCard",
+    title: "Reparación de Crédito: ya puedes subir tu comprobante de pago en cualquier ronda",
+    description: "Antes solo se podía adjuntar el comprobante del fee de $10 al admitir al cliente — ahora, mientras una ronda de seguimiento mensual siga pendiente, puedes subir el comprobante directo desde la tarjeta del cliente en Mis Clientes. También verás un aviso si la cuenta de monitoreo de tu cliente (SmartCredit, IdentityIQ, etc.) quedó marcada como inactiva.",
+    tabHint: "Mis Clientes (CRM)"
+  },
+  {
+    id: 60,
+    date: "2026-12-01",
+    audience: "staff",
+    icon: "ShieldAlert",
+    title: "Reparación de Crédito: radar de fees + estado de cuenta de monitoreo",
+    description: "Nueva vista \"💳 Fees\" en el Master Feed de Casos con todas las rondas de $10 pendientes, ordenadas por días de atraso, con el comprobante y una lectura automática de IA (solo visible para staff, nunca decide sola) para confirmar o rechazar más rápido. También se agregó un campo manual de estado de cuenta de monitoreo (con botón para notificar al broker por correo) y un indicador de si el caso se sincronizó bien con Credit Repair Cloud. Además, ahora salen correos reales (no solo la notificación in-app) cuando una ronda está lista y recordatorios escalonados a los 7/14/21 días si sigue sin pagarse.",
+    tabHint: "Torre de Control → Master Feed de Casos → 💳 Fees"
   }
 ];
 

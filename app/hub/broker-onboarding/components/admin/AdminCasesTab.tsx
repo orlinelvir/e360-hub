@@ -35,7 +35,11 @@ import {
   Trash2,
   Archive,
   ArchiveRestore,
-  Users
+  Users,
+  CreditCard,
+  ShieldAlert,
+  ShieldCheck,
+  Image as ImageIcon
 } from "lucide-react";
 import { CaseNote, CaseNoteCategory, CaseDocument } from "../../types";
 import {
@@ -49,7 +53,9 @@ import {
   CREDIT_REPAIR_STATUS_META,
   isValidCreditRepairStatus,
   VALID_FUNDING_STAGES,
-  FUNDING_STAGE_META
+  FUNDING_STAGE_META,
+  VALID_MONITORING_STATUSES,
+  MONITORING_STATUS_META
 } from "@/lib/services/case-status";
 import { useHubHeaderOffset } from "../../hooks/useHubHeaderOffset";
 
@@ -97,6 +103,34 @@ export interface CaseItem {
   // propósito — ver CreditRepairCredentials-style reveal más abajo
   // (/api/admin/cases/financing, carga solo bajo demanda).
   fundingStage?: string;
+  // Solo Reparación de Crédito — estado de la cuenta de monitoreo del
+  // cliente (dato manual, CRC no lo expone por API). A diferencia del
+  // prestamista, SÍ es visible para el broker.
+  monitoringStatus?: string;
+  monitoringStatusUpdatedAt?: string;
+  // Señal de "radar" de Credit Repair Cloud — ya se guardaba al admitir,
+  // antes nunca se exponía en el Master de Casos.
+  crcSynced?: boolean;
+  crcSyncError?: string;
+  crcLeadId?: string;
+}
+
+interface FeeRoundDetail {
+  id: string;
+  roundNumber: number;
+  status: string;
+  createdAt: string;
+  proofUrl: string | null;
+  // Lectura de IA (ver /api/broker/clients/fee-proof) — nunca se le muestra
+  // al broker, solo a staff en este modal/tablero.
+  aiVerification?: {
+    skipped: boolean;
+    skipReason?: string;
+    looksValid?: boolean;
+    confidenceLabel?: "alta" | "media" | "baja";
+    extractedAmount?: number | null;
+    concerns?: string[];
+  } | null;
 }
 
 interface CreditRepairCredentials {
@@ -647,6 +681,182 @@ function DuplicatesCenter({
   );
 }
 
+interface FeesRadarRow {
+  brokerId: string;
+  brokerName: string;
+  clientId: string;
+  clientName: string;
+  monitoringStatus: string;
+  roundId: string;
+  roundNumber: number;
+  status: string;
+  daysPending: number;
+  proofUrl: string | null;
+  aiVerification: {
+    skipped: boolean;
+    looksValid?: boolean;
+    confidenceLabel?: string;
+  } | null;
+}
+
+// "💳 Fees de Reparación de Crédito" — tablero de radar que Fernando pidió
+// explícitamente ("E360 no debe seguir perdiendo ingresos"): una fila por
+// ronda pendiente, ordenada por días de atraso, con acciones rápidas sin
+// tener que abrir el expediente completo de cada caso. Trae su propio fetch
+// (el GET general de /api/admin/cases no incluye datos de ronda) — mismo
+// criterio que el Centro de Duplicados, que también vive aislado del feed
+// principal.
+function FeesRadar({ cases, onOpenCase }: { cases: CaseItem[]; onOpenCase: (c: CaseItem) => void }) {
+  const [rows, setRows] = useState<FeesRadarRow[] | null>(null);
+  const [loadingRows, setLoadingRows] = useState<boolean>(false);
+  const [error, setError] = useState<string>("");
+  const [savingRoundId, setSavingRoundId] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoadingRows(true);
+    setError("");
+    try {
+      const res = await fetch("/api/admin/cases/credit-repair-fees");
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "No se pudo cargar el radar de fees.");
+      setRows(data.cases || []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Error desconocido");
+    } finally {
+      setLoadingRows(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    // setTimeout evita el warning de "setState síncrono dentro de un efecto"
+    // (mismo patrón ya usado en el useEffect de focusCase más abajo).
+    setTimeout(() => load(), 0);
+  }, [load]);
+
+  const markPaid = async (row: FeesRadarRow, status: "paid" | "pending_review") => {
+    setSavingRoundId(row.roundId);
+    try {
+      const res = await fetch("/api/admin/cases/credit-repair-fees", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ brokerId: row.brokerId, clientId: row.clientId, roundId: row.roundId, status }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "No se pudo actualizar la ronda.");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Error desconocido");
+    } finally {
+      setSavingRoundId(null);
+    }
+  };
+
+  if (loadingRows && rows === null) {
+    return (
+      <div className="py-16 text-center text-gray-400 text-sm flex items-center justify-center gap-3">
+        <Loader2 size={18} className="animate-spin text-cyan-400" />
+        <span>Cargando radar de fees...</span>
+      </div>
+    );
+  }
+
+  const pendingRows = (rows || []).filter((r) => r.status === "pending_review").sort((a, b) => b.daysPending - a.daysPending);
+  const paidRows = (rows || []).filter((r) => r.status === "paid");
+
+  return (
+    <div className="space-y-6">
+      {error && <div className="p-3 bg-red-500/10 border border-red-500/30 rounded-xl text-xs text-red-300">{error}</div>}
+
+      <div>
+        <div className="flex items-center gap-2 mb-3">
+          <h3 className="text-sm font-extrabold text-white">Fees pendientes de pago</h3>
+          <span className="text-[10px] text-gray-500 font-mono">({pendingRows.length})</span>
+        </div>
+        {pendingRows.length === 0 ? (
+          <p className="text-xs text-gray-500">Ningún fee pendiente — todo al día.</p>
+        ) : (
+          <div className="space-y-2">
+            {pendingRows.map((r) => {
+              const caseItem = cases.find((c) => c.brokerId === r.brokerId && c.id === r.clientId);
+              return (
+                <div
+                  key={r.roundId}
+                  className="bg-[#0A182D]/70 border border-amber-500/20 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center gap-3 justify-between"
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-white truncate">
+                      {r.clientName} <span className="text-gray-500 font-normal">· {r.brokerName}</span>
+                    </p>
+                    <p className="text-[11px] text-gray-400 mt-0.5">
+                      Ronda {r.roundNumber} · {r.daysPending} día{r.daysPending === 1 ? "" : "s"} pendiente
+                      {r.monitoringStatus === "inactive" && <span className="text-red-400 font-bold"> · Cuenta de monitoreo inactiva</span>}
+                    </p>
+                    {r.aiVerification && !r.aiVerification.skipped && (
+                      <p className="text-[10px] text-gray-500 mt-1">
+                        Lectura IA: {r.aiVerification.looksValid ? "parece válido" : "parece inconsistente"} · confianza {r.aiVerification.confidenceLabel}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {r.proofUrl && (
+                      <a
+                        href={r.proofUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#05101F] border border-gray-800 hover:border-cyan-500/40 text-gray-300 rounded-lg text-[11px] font-bold"
+                      >
+                        <ImageIcon size={12} /> Comprobante
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => markPaid(r, "paid")}
+                      disabled={savingRoundId === r.roundId}
+                      className="px-2.5 py-1.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 rounded-lg text-[11px] font-bold disabled:opacity-50"
+                    >
+                      Marcar Pagado
+                    </button>
+                    {caseItem && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenCase(caseItem)}
+                        className="px-2.5 py-1.5 bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg text-[11px] font-bold"
+                      >
+                        Ver caso
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <div>
+        <div className="flex items-center gap-2 mb-3">
+          <h3 className="text-sm font-extrabold text-white">Pagados recientemente</h3>
+          <span className="text-[10px] text-gray-500 font-mono">({paidRows.length})</span>
+        </div>
+        {paidRows.length === 0 ? (
+          <p className="text-xs text-gray-500">Ninguno todavía.</p>
+        ) : (
+          <div className="space-y-2">
+            {paidRows.map((r) => (
+              <div key={r.roundId} className="bg-[#0A182D]/40 border border-gray-800 rounded-xl p-3 flex items-center justify-between text-xs">
+                <span className="text-gray-300">
+                  {r.clientName} <span className="text-gray-500">· {r.brokerName}</span> · Ronda {r.roundNumber}
+                </span>
+                <span className="text-emerald-400 font-bold">Pagado</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default function AdminCasesTab({ cases, loading, onRefresh, focusCase, onFocusCaseHandled, isFullAdmin }: AdminCasesTabProps) {
   // Solo la barra de filtros queda sticky (ver useHubHeaderOffset) — el thead
   // y los encabezados de grupo se intentaron apilar aquí antes (commit
@@ -662,7 +872,7 @@ export default function AdminCasesTab({ cases, loading, onRefresh, focusCase, on
   // los que de verdad necesitan atención. Ver REVIEW_STATUS_META/filtrado abajo.
   const [selectedStatus, setSelectedStatus] = useState<string>("active");
   // Vista actual del tab: feed normal de casos, o el Centro de Duplicados.
-  const [viewMode, setViewMode] = useState<"list" | "duplicates">("list");
+  const [viewMode, setViewMode] = useState<"list" | "duplicates" | "fees">("list");
   const [selectedBroker, setSelectedBroker] = useState<string>("all");
   // Por defecto el más reciente primero — es el orden que ya tenían los
   // casos al llegar del backend, así que ordenar no cambia el comportamiento
@@ -740,6 +950,22 @@ export default function AdminCasesTab({ cases, loading, onRefresh, focusCase, on
   const [editFundingStage, setEditFundingStage] = useState<string>("");
   const [savingFundingStage, setSavingFundingStage] = useState<boolean>(false);
   const [fundingStageError, setFundingStageError] = useState<string>("");
+
+  // Cuenta de monitoreo (Reparación de Crédito) — dato manual, visible
+  // también para el broker (a diferencia del prestamista de arriba).
+  const [editMonitoringStatus, setEditMonitoringStatus] = useState<string>("");
+  const [savingMonitoringStatus, setSavingMonitoringStatus] = useState<boolean>(false);
+  const [monitoringStatusError, setMonitoringStatusError] = useState<string>("");
+  const [isNotifyingMonitoring, setIsNotifyingMonitoring] = useState<boolean>(false);
+  const [notifyMonitoringMsg, setNotifyMonitoringMsg] = useState<string>("");
+
+  // Historial de rondas de fee ($10/mes) del caso abierto — igual que
+  // credenciales/prestamista, se carga solo bajo demanda al entrar a la
+  // sección (no automático con el resto del modal).
+  const [feeRounds, setFeeRounds] = useState<FeeRoundDetail[] | null>(null);
+  const [loadingFeeRounds, setLoadingFeeRounds] = useState<boolean>(false);
+  const [feeRoundsError, setFeeRoundsError] = useState<string>("");
+  const [savingFeeRoundId, setSavingFeeRoundId] = useState<string | null>(null);
 
   const formatMoney = (amount: number) => {
     return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(amount);
@@ -1015,6 +1241,11 @@ export default function AdminCasesTab({ cases, loading, onRefresh, focusCase, on
     setLenderError("");
     setEditFundingStage(c.fundingStage || "");
     setFundingStageError("");
+    setEditMonitoringStatus(c.monitoringStatus || "");
+    setMonitoringStatusError("");
+    setNotifyMonitoringMsg("");
+    setFeeRounds(null);
+    setFeeRoundsError("");
     fetchCaseNotes(c.brokerId, c.id);
     fetchCaseDocuments(c.brokerId, c.id);
   };
@@ -1090,6 +1321,89 @@ export default function AdminCasesTab({ cases, loading, onRefresh, focusCase, on
       setFundingStageError(err instanceof Error ? err.message : "Error desconocido");
     } finally {
       setSavingFundingStage(false);
+    }
+  };
+
+  const saveMonitoringStatus = async (value: string) => {
+    if (!activeCase) return;
+    setSavingMonitoringStatus(true);
+    setMonitoringStatusError("");
+    try {
+      const res = await fetch("/api/admin/cases", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ brokerId: activeCase.brokerId, clientId: activeCase.id, monitoringStatus: value || null }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "No se pudo guardar el estado de monitoreo.");
+      setEditMonitoringStatus(value);
+      setNotifyMonitoringMsg("");
+      onRefresh();
+    } catch (err) {
+      setMonitoringStatusError(err instanceof Error ? err.message : "Error desconocido");
+    } finally {
+      setSavingMonitoringStatus(false);
+    }
+  };
+
+  const handleNotifyMonitoringInactive = async () => {
+    if (!activeCase) return;
+    setIsNotifyingMonitoring(true);
+    setNotifyMonitoringMsg("");
+    try {
+      const res = await fetch("/api/admin/cases", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          brokerId: activeCase.brokerId,
+          clientId: activeCase.id,
+          monitoringStatus: "inactive",
+          notifyMonitoringInactive: true,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "No se pudo notificar al broker.");
+      setNotifyMonitoringMsg("Correo y notificación enviados al broker.");
+    } catch (err) {
+      setNotifyMonitoringMsg(err instanceof Error ? err.message : "Error desconocido");
+    } finally {
+      setIsNotifyingMonitoring(false);
+    }
+  };
+
+  const fetchFeeRounds = async () => {
+    if (!activeCase) return;
+    setLoadingFeeRounds(true);
+    setFeeRoundsError("");
+    try {
+      const res = await fetch(`/api/admin/cases/credit-repair-fees?brokerId=${activeCase.brokerId}&clientId=${activeCase.id}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "No se pudo cargar el historial de fees.");
+      setFeeRounds(data.rounds || []);
+    } catch (err) {
+      setFeeRoundsError(err instanceof Error ? err.message : "Error desconocido");
+    } finally {
+      setLoadingFeeRounds(false);
+    }
+  };
+
+  const markFeeRound = async (roundId: string, status: "paid" | "pending_review") => {
+    if (!activeCase) return;
+    setSavingFeeRoundId(roundId);
+    try {
+      const res = await fetch("/api/admin/cases/credit-repair-fees", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ brokerId: activeCase.brokerId, clientId: activeCase.id, roundId, status }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "No se pudo actualizar la ronda.");
+      await fetchFeeRounds();
+      onRefresh();
+    } catch (err) {
+      setFeeRoundsError(err instanceof Error ? err.message : "Error desconocido");
+    } finally {
+      setSavingFeeRoundId(null);
     }
   };
 
@@ -1456,9 +1770,21 @@ export default function AdminCasesTab({ cases, loading, onRefresh, focusCase, on
             </span>
           )}
         </button>
+        <button
+          type="button"
+          onClick={() => setViewMode("fees")}
+          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 ${
+            viewMode === "fees" ? "bg-cyan-500 text-black" : "bg-[#0A182D] text-gray-400 hover:text-white border border-gray-800"
+          }`}
+        >
+          <CreditCard size={13} />
+          <span>💳 Fees</span>
+        </button>
       </div>
 
-      {viewMode === "duplicates" ? (
+      {viewMode === "fees" ? (
+        <FeesRadar cases={cases} onOpenCase={openDetailModal} />
+      ) : viewMode === "duplicates" ? (
         <DuplicatesCenter
           highGroups={duplicateGroups.highGroups}
           mediumGroups={duplicateGroups.mediumGroups}
@@ -1806,6 +2132,55 @@ export default function AdminCasesTab({ cases, loading, onRefresh, focusCase, on
                       )}
                     </div>
                   )}
+
+                  <div className="pt-1 border-t border-gray-800">
+                    {activeCase.crcSynced === true ? (
+                      <p className="flex items-center gap-1.5 text-emerald-400 text-[11px] font-bold">
+                        <ShieldCheck size={13} /> Sincronizado con Credit Repair Cloud
+                      </p>
+                    ) : activeCase.crcSynced === false ? (
+                      <p className="flex items-center gap-1.5 text-red-400 text-[11px] font-bold">
+                        <ShieldAlert size={13} /> Error de sincronización con CRC{activeCase.crcSyncError ? `: ${activeCase.crcSyncError}` : ""}
+                      </p>
+                    ) : (
+                      <p className="text-gray-500 text-[11px]">Sin intento de sincronización con CRC registrado.</p>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {isCreditRepair(activeCase) && (
+                <div className="bg-[#05101F] p-4 rounded-xl border border-gray-800 space-y-3 text-xs">
+                  <p className="text-[10px] text-gray-500 uppercase font-mono font-bold flex items-center gap-1.5">
+                    <AlertTriangle size={11} /> Cuenta de Monitoreo del Cliente
+                  </p>
+                  <div className="space-y-1.5">
+                    <label className="block text-[10px] uppercase font-bold text-gray-400">Estado (dato manual — CRC no lo reporta)</label>
+                    <select
+                      value={editMonitoringStatus}
+                      onChange={(e) => saveMonitoringStatus(e.target.value)}
+                      disabled={savingMonitoringStatus}
+                      className="w-full bg-[#0A182D] border border-gray-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-500 disabled:opacity-50"
+                    >
+                      <option value="">Sin verificar</option>
+                      {VALID_MONITORING_STATUSES.map((ms) => (
+                        <option key={ms} value={ms}>{MONITORING_STATUS_META[ms].label}</option>
+                      ))}
+                    </select>
+                    {monitoringStatusError && <p className="text-red-400">{monitoringStatusError}</p>}
+                  </div>
+                  {editMonitoringStatus === "inactive" && (
+                    <button
+                      type="button"
+                      onClick={handleNotifyMonitoringInactive}
+                      disabled={isNotifyingMonitoring}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/30 rounded-lg text-[11px] font-bold transition-colors disabled:opacity-50"
+                    >
+                      <Mail size={13} />
+                      {isNotifyingMonitoring ? "Enviando..." : "Notificar cuenta inactiva al broker"}
+                    </button>
+                  )}
+                  {notifyMonitoringMsg && <p className="text-[11px] text-gray-400">{notifyMonitoringMsg}</p>}
                 </div>
               )}
 
@@ -2027,14 +2402,78 @@ export default function AdminCasesTab({ cases, loading, onRefresh, focusCase, on
 
                 {isCreditRepair(activeCase) ? (
                   <div>
-                    <label className="block text-[11px] font-bold text-gray-300 uppercase mb-1.5">
-                      Seguimiento de $10/mes
-                    </label>
-                    <div className="w-full bg-[#05101F] border border-gray-800 rounded-xl p-3 text-xs text-gray-300">
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="block text-[11px] font-bold text-gray-300 uppercase">
+                        Seguimiento de $10/mes
+                      </label>
+                      {feeRounds === null && (
+                        <button
+                          type="button"
+                          onClick={fetchFeeRounds}
+                          disabled={loadingFeeRounds}
+                          className="inline-flex items-center gap-1 text-[11px] font-bold text-cyan-400 hover:text-cyan-300 disabled:opacity-50"
+                        >
+                          {loadingFeeRounds ? <Loader2 size={12} className="animate-spin" /> : <CreditCard size={12} />}
+                          {loadingFeeRounds ? "Cargando..." : "Ver historial"}
+                        </button>
+                      )}
+                    </div>
+                    <div className="w-full bg-[#05101F] border border-gray-800 rounded-xl p-3 text-xs text-gray-300 space-y-2">
                       {getFeeRoundLabel(activeCase)}
-                      <p className="text-[10px] text-gray-500 mt-1 normal-case font-normal">
+                      <p className="text-[10px] text-gray-500 normal-case font-normal">
                         Reparación de Crédito no maneja comisión en el Hub — eso lo define el broker directamente con su cliente.
                       </p>
+
+                      {feeRoundsError && <p className="text-red-400 normal-case font-normal">{feeRoundsError}</p>}
+
+                      {feeRounds && feeRounds.length > 0 && (
+                        <div className="space-y-2 pt-2 border-t border-gray-800">
+                          {feeRounds.map((r) => (
+                            <div key={r.id} className="bg-[#0A182D] border border-gray-800 rounded-lg p-2.5 space-y-1.5 normal-case font-normal">
+                              <div className="flex items-center justify-between">
+                                <span className="font-bold text-white">Ronda {r.roundNumber}</span>
+                                <span className={r.status === "paid" ? "text-emerald-400 font-bold" : "text-amber-400 font-bold"}>
+                                  {r.status === "paid" ? "Pagada" : "Pendiente"}
+                                </span>
+                              </div>
+                              {r.proofUrl && (
+                                <a
+                                  href={r.proofUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-cyan-400 hover:text-cyan-300 text-[11px] font-bold"
+                                >
+                                  <ImageIcon size={12} /> Ver comprobante
+                                </a>
+                              )}
+                              {r.aiVerification && !r.aiVerification.skipped && (
+                                <p className="text-[10px] text-gray-400">
+                                  Lectura IA: {r.aiVerification.looksValid ? "parece válido" : "parece inconsistente"} · confianza {r.aiVerification.confidenceLabel}
+                                  {r.aiVerification.concerns && r.aiVerification.concerns.length > 0 && ` · ${r.aiVerification.concerns.join("; ")}`}
+                                </p>
+                              )}
+                              <div className="flex items-center gap-2 pt-1">
+                                <button
+                                  type="button"
+                                  onClick={() => markFeeRound(r.id, "paid")}
+                                  disabled={savingFeeRoundId === r.id || r.status === "paid"}
+                                  className="px-2.5 py-1 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 rounded-md text-[10px] font-bold disabled:opacity-40"
+                                >
+                                  Marcar Pagado
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => markFeeRound(r.id, "pending_review")}
+                                  disabled={savingFeeRoundId === r.id || r.status === "pending_review"}
+                                  className="px-2.5 py-1 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 rounded-md text-[10px] font-bold disabled:opacity-40"
+                                >
+                                  Marcar Pendiente
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
                 ) : (

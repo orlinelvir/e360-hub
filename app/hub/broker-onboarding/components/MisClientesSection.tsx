@@ -30,7 +30,9 @@ import {
   LayoutGrid,
   Columns3,
   CheckSquare,
-  Building2
+  Building2,
+  CreditCard,
+  ShieldAlert
 } from "lucide-react";
 import KanbanBoard from "./KanbanBoard";
 import BusinessCreditIntakeModal from "./BusinessCreditIntakeModal";
@@ -44,6 +46,7 @@ import { servicesData } from "@/app/hub/broker-onboarding/data/services";
 import CrmDocumentPortalCard from "./crm-tools/CrmDocumentPortalCard";
 import CaseTasksSection, { getStoredTasksForClient } from "./crm-tools/CaseTasksSection";
 import WhatsAppQuickScriptsModal from "./crm-tools/WhatsAppQuickScriptsModal";
+import UploadFeeProofModal from "./UploadFeeProofModal";
 
 interface MisClientesSectionProps {
   brokerName: string;
@@ -91,6 +94,7 @@ export default function MisClientesSection({ brokerName, crmLocationId, crmApiKe
   const [viewMode, setViewMode] = useState<"grid" | "kanban">("grid");
   const [selectedClient, setSelectedClient] = useState<ClientLead | null>(null);
   const [whatsAppModalClient, setWhatsAppModalClient] = useState<ClientLead | null>(null);
+  const [uploadProofClient, setUploadProofClient] = useState<ClientLead | null>(null);
   const [brokerNotes, setBrokerNotes] = useState<CaseNote[]>([]);
   const [loadingBrokerNotes, setLoadingBrokerNotes] = useState<boolean>(false);
   const [caseDocuments, setCaseDocuments] = useState<(CaseDocument & { downloadUrl: string | null })[]>([]);
@@ -914,13 +918,34 @@ export default function MisClientesSection({ brokerName, crmLocationId, crmApiKe
 
                   {/* Fee de seguimiento mensual (solo Reparación de Crédito) */}
                   {client.serviceId === "credit-repair" && client.feeRoundStatus && (
-                    <div className={`flex items-center justify-between text-[10px] font-bold px-3 py-2 rounded-xl border ${
-                      client.feeRoundStatus === "paid"
-                        ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400"
-                        : "bg-amber-500/10 border-amber-500/30 text-amber-400"
-                    }`}>
-                      <span>Fee Ronda {client.feeRoundNumber || 1} (${CREDIT_REPAIR_FEE_AMOUNT})</span>
-                      <span>{client.feeRoundStatus === "paid" ? "Pagado a E360" : "Pendiente de pago"}</span>
+                    <div className="space-y-1.5">
+                      <div className={`flex items-center justify-between text-[10px] font-bold px-3 py-2 rounded-xl border ${
+                        client.feeRoundStatus === "paid"
+                          ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400"
+                          : "bg-amber-500/10 border-amber-500/30 text-amber-400"
+                      }`}>
+                        <span>Fee Ronda {client.feeRoundNumber || 1} (${CREDIT_REPAIR_FEE_AMOUNT})</span>
+                        <span>{client.feeRoundStatus === "paid" ? "Pagado a E360" : "Pendiente de pago"}</span>
+                      </div>
+                      {client.feeRoundStatus !== "paid" && (
+                        <button
+                          type="button"
+                          onClick={(e) => { e.stopPropagation(); setUploadProofClient(client); }}
+                          className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 bg-[#05101F] border border-gray-800 hover:border-cyan-500/40 text-gray-300 hover:text-cyan-300 rounded-lg text-[10px] font-bold transition-colors"
+                        >
+                          <CreditCard size={11} /> Subir Comprobante
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Cuenta de monitoreo inactiva — dato manual de staff, ver
+                      lib/services/case-status.ts. Fernando pidió explícitamente
+                      que el broker siempre se entere de esto. */}
+                  {client.serviceId === "credit-repair" && client.monitoringStatus === "inactive" && (
+                    <div className="flex items-center gap-2 text-[10px] font-bold px-3 py-2 rounded-xl border bg-red-500/10 border-red-500/30 text-red-400">
+                      <ShieldAlert size={13} className="shrink-0" />
+                      <span>Cuenta de monitoreo inactiva — contacta a tu cliente</span>
                     </div>
                   )}
 
@@ -1551,6 +1576,13 @@ export default function MisClientesSection({ brokerName, crmLocationId, crmApiKe
       <BusinessCreditIntakeModal
         isOpen={isBusinessCreditModalOpen}
         onClose={() => setIsBusinessCreditModalOpen(false)}
+      />
+
+      <UploadFeeProofModal
+        client={uploadProofClient}
+        isOpen={Boolean(uploadProofClient)}
+        onClose={() => setUploadProofClient(null)}
+        onSuccess={() => setUploadProofClient(null)}
       />
 
     </div>

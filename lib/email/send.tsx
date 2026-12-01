@@ -1,6 +1,8 @@
 import { getResendClient, EMAIL_FROM, HARD_MONEY_WORK_SCOPE_EMAIL, CREDIT_REPAIR_NEW_APPLICATION_EMAIL, NEW_CASE_SUPPORT_EMAIL } from "./client";
 import CaseStatusEmail, { CaseEmailStatus } from "./templates/CaseStatusEmail";
 import CreditRepairStatusEmail, { CreditRepairEmailStatus } from "./templates/CreditRepairStatusEmail";
+import MonitoringInactiveEmail from "./templates/MonitoringInactiveEmail";
+import FeeOverdueReminderEmail, { FeeOverdueStage } from "./templates/FeeOverdueReminderEmail";
 import BrokerWelcomeEmail from "./templates/BrokerWelcomeEmail";
 import BrokerNoteEmail from "./templates/BrokerNoteEmail";
 import WelcomeApplicationEmail from "./templates/WelcomeApplicationEmail";
@@ -99,6 +101,85 @@ export async function sendCreditRepairStatusEmail(params: CreditRepairStatusEmai
     });
   } catch (err) {
     console.error("Error enviando email de cambio de status de Reparación de Crédito:", err);
+  }
+}
+
+interface MonitoringInactiveEmailParams {
+  brokerEmail: string;
+  brokerName: string;
+  clientName: string;
+  platformName: string;
+  reason?: string;
+}
+
+// Avisa al broker que la cuenta de monitoreo de crédito de su cliente
+// (Credit Hero Score, IdentityIQ, SmartCredit, MyScoreIQ, MyFreeScoreNow o
+// PrivacyGuard, según lo que use el cliente — ver existingPlatform del caso)
+// quedó inactiva o sin pagar, y que sin ella no podemos seguir presentando
+// disputas para ese cliente.
+export async function sendMonitoringInactiveEmail(params: MonitoringInactiveEmailParams): Promise<void> {
+  const resend = getResendClient();
+  if (!resend || !params.brokerEmail) return;
+
+  try {
+    await resend.emails.send({
+      from: EMAIL_FROM,
+      to: params.brokerEmail,
+      subject: `⚠️ Cuenta de monitoreo inactiva — ${params.clientName}`,
+      react: (
+        <MonitoringInactiveEmail
+          brokerName={params.brokerName}
+          clientName={params.clientName}
+          platformName={params.platformName}
+          reason={params.reason}
+        />
+      ),
+    });
+  } catch (err) {
+    console.error("Error enviando email de cuenta de monitoreo inactiva:", err);
+  }
+}
+
+interface FeeOverdueReminderEmailParams {
+  brokerEmail: string;
+  brokerName: string;
+  clientName: string;
+  roundNumber: number;
+  stage: FeeOverdueStage;
+  paymentLink: string;
+}
+
+// Las 4 etapas de seguimiento del fee de $10/ronda (0 = aviso inicial neutral
+// al crear la ronda, 1 y 2 = recordatorios cada ~7/14 días, 3 = aviso urgente
+// a los 21+ días) comparten una sola plantilla — ver FeeOverdueReminderEmail.
+const FEE_OVERDUE_SUBJECT_BY_STAGE: Record<FeeOverdueStage, (clientName: string, roundNumber: number) => string> = {
+  0: (clientName, roundNumber) => `Ronda ${roundNumber} lista — ${clientName}`,
+  1: (clientName) => `Recordatorio: fee pendiente — ${clientName}`,
+  2: (clientName) => `Segundo aviso: fee pendiente — ${clientName}`,
+  3: (clientName) => `🚨 Urgente: fee pendiente — ${clientName}`,
+};
+
+export async function sendFeeOverdueReminderEmail(params: FeeOverdueReminderEmailParams): Promise<void> {
+  const resend = getResendClient();
+  if (!resend || !params.brokerEmail) return;
+
+  try {
+    await resend.emails.send({
+      from: EMAIL_FROM,
+      to: params.brokerEmail,
+      subject: FEE_OVERDUE_SUBJECT_BY_STAGE[params.stage](params.clientName, params.roundNumber),
+      react: (
+        <FeeOverdueReminderEmail
+          brokerName={params.brokerName}
+          clientName={params.clientName}
+          roundNumber={params.roundNumber}
+          stage={params.stage}
+          paymentLink={params.paymentLink}
+        />
+      ),
+    });
+  } catch (err) {
+    console.error("Error enviando email de recordatorio de fee pendiente:", err);
   }
 }
 

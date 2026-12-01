@@ -3,7 +3,7 @@ import { FieldValue } from "firebase-admin/firestore";
 import { verifyAuthToken, adminDb, adminAuth } from "@/lib/firebase-admin";
 import { resolveUserRole, hasPermission, getRoleDefinition } from "@/lib/roles";
 import { resolvePipelineCluster } from "@/lib/service-routing";
-import { sendCaseStatusEmail, sendCreditRepairStatusEmail, sendWelcomeApplicationEmail } from "@/lib/email/send";
+import { sendCaseStatusEmail, sendCreditRepairStatusEmail, sendWelcomeApplicationEmail, sendMonitoringInactiveEmail } from "@/lib/email/send";
 import { CaseEmailStatus } from "@/lib/email/templates/CaseStatusEmail";
 import { CreditRepairEmailStatus } from "@/lib/email/templates/CreditRepairStatusEmail";
 import { createNotification } from "@/lib/services/notification-service";
@@ -14,6 +14,7 @@ import {
   VALID_REVIEW_STATUSES,
   VALID_CREDIT_REPAIR_STATUSES,
   VALID_FUNDING_STAGES,
+  VALID_MONITORING_STATUSES,
   ReviewStatus,
   CreditRepairStatus
 } from "@/lib/services/case-status";
@@ -116,6 +117,16 @@ export async function GET(request: Request) {
       // (ver lib/services/case-status.ts). El nombre del prestamista en sí
       // NUNCA viaja por aquí a propósito — ver /api/admin/cases/financing.
       fundingStage?: string;
+      // Solo credit_repair — estado de la cuenta de monitoreo del cliente
+      // (Credit Hero Score, SmartCredit, etc.), capturado a mano por staff.
+      // A diferencia del prestamista, este SÍ es visible para el broker.
+      monitoringStatus?: string;
+      monitoringStatusUpdatedAt?: string;
+      // Señal de "radar" de Credit Repair Cloud: ya se guardaba al admitir
+      // (ver credit-repair-intake/route.ts) pero nunca se exponía aquí.
+      crcSynced?: boolean;
+      crcSyncError?: string;
+      crcLeadId?: string;
     }> = [];
 
     await Promise.all(
@@ -208,6 +219,11 @@ export async function GET(request: Request) {
             archivedBy: c.archivedBy,
             archivedReason: c.archivedReason,
             fundingStage: c.fundingStage,
+            monitoringStatus: c.monitoringStatus,
+            monitoringStatusUpdatedAt: c.monitoringStatusUpdatedAt,
+            crcSynced: c.crcSynced,
+            crcSyncError: c.crcSyncError,
+            crcLeadId: c.crcLeadId,
           });
         });
       })
@@ -248,7 +264,20 @@ export async function PATCH(request: Request) {
     }
 
     const body = await request.json();
-    const { brokerId, clientId, reviewStatus, adminNotes, estimatedCommission, statusReason, archived, archivedReason, fundingStage } = body;
+    const {
+      brokerId,
+      clientId,
+      reviewStatus,
+      adminNotes,
+      estimatedCommission,
+      statusReason,
+      archived,
+      archivedReason,
+      fundingStage,
+      monitoringStatus,
+      notifyMonitoringInactive,
+      monitoringStatusReason
+    } = body;
 
     if (!brokerId || !clientId) {
       return NextResponse.json({ error: "brokerId y clientId son requeridos" }, { status: 400 });
@@ -290,6 +319,17 @@ export async function PATCH(request: Request) {
       }
     }
 
+    // Estado de la cuenta de monitoreo — solo tiene sentido en Reparación de
+    // Crédito (ver lib/services/case-status.ts). `null` la limpia.
+    if (monitoringStatus !== undefined && monitoringStatus !== null) {
+      if (!isCreditRepairCase) {
+        return NextResponse.json({ error: "monitoringStatus solo aplica a Reparación de Crédito" }, { status: 400 });
+      }
+      if (!VALID_MONITORING_STATUSES.includes(monitoringStatus)) {
+        return NextResponse.json({ error: "monitoringStatus inválido" }, { status: 400 });
+      }
+    }
+
     // Un especialista solo puede editar casos de su propio cluster (admin no tiene restricción).
     if (role !== "admin") {
       const allowedClusters = getRoleDefinition(role)?.allowedClusters ?? [];
@@ -326,6 +366,15 @@ export async function PATCH(request: Request) {
     if (fundingStage !== undefined) {
       updatePayload.fundingStage = fundingStage === null ? FieldValue.delete() : fundingStage;
     }
+    if (monitoringStatus !== undefined) {
+      if (monitoringStatus === null) {
+        updatePayload.monitoringStatus = FieldValue.delete();
+        updatePayload.monitoringStatusUpdatedAt = FieldValue.delete();
+      } else {
+        updatePayload.monitoringStatus = monitoringStatus;
+        updatePayload.monitoringStatusUpdatedAt = new Date().toISOString();
+      }
+    }
 
     // Archivado — reversible, no es el borrado permanente (DELETE abajo).
     // Al archivar se estampa quién/cuándo (mismo patrón que updatedByUid/
@@ -349,6 +398,34 @@ export async function PATCH(request: Request) {
     const brokerData = brokerSnap.data();
     const brokerEmail = brokerData?.email || "";
     const brokerName = brokerData?.displayName || brokerData?.name || "Broker";
+
+    // Avisar al broker de que la cuenta de monitoreo de su cliente quedó
+    // inactiva/sin pagar — dato 100% manual (CRC no lo expone por API, ver
+    // lib/credit-repair-cloud.ts), así que el staff lo dispara con un clic
+    // explícito (notifyMonitoringInactive:true) en vez de mandar correo en
+    // cada guardado del dropdown de estado.
+    if (isCreditRepairCase && monitoringStatus === "inactive" && notifyMonitoringInactive && brokerEmail) {
+      const platformSnap = await clientRef.collection("creditRepairCase").doc("case").get();
+      const platformName = (platformSnap.exists && platformSnap.data()?.existingPlatform) || "su plataforma de monitoreo";
+
+      after(() =>
+        sendMonitoringInactiveEmail({
+          brokerEmail,
+          brokerName,
+          clientName: client.name || "Cliente",
+          platformName,
+          reason: monitoringStatusReason ? String(monitoringStatusReason).trim() : undefined
+        })
+      );
+
+      after(() =>
+        createNotification(brokerId, {
+          title: "Cuenta de monitoreo inactiva",
+          message: `${client.name || "Cliente"} — la cuenta de ${platformName} quedó inactiva/sin pagar.`,
+          link: "clientes"
+        })
+      );
+    }
 
     // El broker se entera de que "recibimos la aplicación" justo cuando el
     // caso sale de "Pendiente de Documentos" por primera vez — ej. un caso
