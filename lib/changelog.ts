@@ -576,6 +576,15 @@ export const CHANGELOG: ChangelogEntry[] = [
     title: "Reparación de Crédito: radar de fees + estado de cuenta de monitoreo",
     description: "Nueva vista \"💳 Fees\" en el Master Feed de Casos con todas las rondas de $10 pendientes, ordenadas por días de atraso, con el comprobante y una lectura automática de IA (solo visible para staff, nunca decide sola) para confirmar o rechazar más rápido. También se agregó un campo manual de estado de cuenta de monitoreo (con botón para notificar al broker por correo) y un indicador de si el caso se sincronizó bien con Credit Repair Cloud. Además, ahora salen correos reales (no solo la notificación in-app) cuando una ronda está lista y recordatorios escalonados a los 7/14/21 días si sigue sin pagarse.",
     tabHint: "Torre de Control → Master Feed de Casos → 💳 Fees"
+  },
+  {
+    id: 61,
+    date: "2026-12-01",
+    audience: "broker",
+    icon: "ScrollText",
+    title: "Recursos: una sola tarjeta para el Generador de Guiones",
+    description: "Las tarjetas de \"Plantillas de Redes Sociales\" y \"Scripts de Venta\" (contenido fijo, sin personalizar) se reemplazaron por un acceso directo al Generador de Guiones, que genera el guion o el paquete de marketing con los datos reales de tu cliente.",
+    tabHint: "Recursos"
   }
 ];
 

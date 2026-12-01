@@ -950,7 +950,7 @@ export default function BrokerOnboardingClient() {
 
             {activeTab === "recursos" && (
               <main className="flex-grow min-w-0 max-w-7xl mx-auto w-full px-6 py-8">
-                <ResourcesSection />
+                <ResourcesSection onNavigateToGuiones={() => setActiveTab("guiones")} />
               </main>
             )}
 
