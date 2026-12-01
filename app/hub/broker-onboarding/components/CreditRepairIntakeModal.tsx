@@ -13,7 +13,11 @@ interface CreditRepairIntakeModalProps {
 
 const OFFICIAL_FORM_LINK = "https://api.leadconnectorhq.com/widget/form/hXr9MAZMR8AHID3LC5cg";
 
-const CRC_PLATFORMS = ["IdentityIQ", "SmartCredit", "MyFreeScoreNow", "MyScoreIQ", "PrivacyGuard", "Otro"];
+const CRC_PLATFORMS = ["Credit Hero Score", "IdentityIQ", "SmartCredit", "MyFreeScoreNow", "MyScoreIQ", "PrivacyGuard", "Otro"];
+// MyFreeScoreNow es la única plataforma de las de arriba que soporta
+// verificación con ITIN (el resto exige SSN) — si el cliente tiene ITIN no
+// tiene caso ofrecerle las demás.
+const ITIN_COMPATIBLE_PLATFORMS = ["MyFreeScoreNow"];
 
 export default function CreditRepairIntakeModal({ isOpen, onClose, onSuccess }: CreditRepairIntakeModalProps) {
   const { user } = useAuth();
@@ -303,9 +307,9 @@ export default function CreditRepairIntakeModal({ isOpen, onClose, onSuccess }: 
 
             <div className="p-4 bg-[#05101F] border border-gray-800 rounded-lg space-y-3">
               <p className="text-sm font-medium text-gray-300">
-                ¿El cliente ya tiene una suscripción activa compatible con Credit Repair Cloud?
+                ¿El cliente ya tiene una suscripción activa compatible con la plataforma de monitoreo?
               </p>
-              <p className="text-[11px] text-gray-500">Plataformas compatibles: IdentityIQ, SmartCredit, MyFreeScoreNow, MyScoreIQ, PrivacyGuard.</p>
+              <p className="text-[11px] text-gray-500">Plataformas compatibles: Credit Hero Score, IdentityIQ, SmartCredit, MyFreeScoreNow, MyScoreIQ, PrivacyGuard.</p>
               <div className="flex gap-3">
                 <button
                   type="button"
@@ -335,8 +339,11 @@ export default function CreditRepairIntakeModal({ isOpen, onClose, onSuccess }: 
                     onChange={(e) => setExistingPlatform(e.target.value)}
                     className="w-full px-4 py-2 bg-[#0A182D] border border-gray-700 rounded-lg text-white text-sm focus:border-cyan-500 focus:outline-none"
                   >
-                    {CRC_PLATFORMS.map((p) => <option key={p} value={p}>{p}</option>)}
+                    {(idType === "itin" ? ITIN_COMPATIBLE_PLATFORMS : CRC_PLATFORMS).map((p) => <option key={p} value={p}>{p}</option>)}
                   </select>
+                  {idType === "itin" && (
+                    <p className="text-[11px] text-gray-500 mt-1.5">Con ITIN solo MyFreeScoreNow permite verificar la identidad del cliente.</p>
+                  )}
                 </div>
               )}
             </div>
@@ -360,7 +367,12 @@ export default function CreditRepairIntakeModal({ isOpen, onClose, onSuccess }: 
                   </button>
                   <button
                     type="button"
-                    onClick={() => setIdType("itin")}
+                    onClick={() => {
+                      setIdType("itin");
+                      // Solo MyFreeScoreNow soporta ITIN — si el broker ya había
+                      // elegido otra plataforma arriba, forzamos la única válida.
+                      setExistingPlatform("MyFreeScoreNow");
+                    }}
                     className={`flex-1 py-2 rounded-lg text-xs font-bold border transition-colors ${
                       idType === "itin" ? "bg-cyan-500 text-black border-cyan-400" : "bg-transparent text-gray-400 border-gray-700"
                     }`}

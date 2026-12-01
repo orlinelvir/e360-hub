@@ -1203,9 +1203,15 @@ export default function BrokerOnboardingClient() {
                       // ahora es "Admitir Cliente", que internamente ya ofrece el mismo
                       // link oficial (Opción 1 en AdmisionFormModal) junto a la opción de
                       // subir PDF — pero siempre guardando el caso en Firestore.
-                      const isFinancingService =
+                      // Mismo criterio que el "un solo punto de entrada" de Financiamiento —
+                      // Reparación de Crédito tenía el mismo bug (le faltaba este cluster en
+                      // el check), así que "Admitir Cliente" también queda como único camino
+                      // ahí: dentro de CreditRepairIntakeModal ya existen las 2 opciones
+                      // (subir el formulario de marca blanca propio, o llenar el de E360/CRM).
+                      const hasSingleEntryPointFlow =
                         resolvePipelineCluster(selectedService.id, selectedService.title) === "fondeo_rapido" ||
-                        resolvePipelineCluster(selectedService.id, selectedService.title) === "real_estate";
+                        resolvePipelineCluster(selectedService.id, selectedService.title) === "real_estate" ||
+                        resolvePipelineCluster(selectedService.id, selectedService.title) === "credit_repair";
 
                       return (
                         <div className="pt-2">
@@ -1254,7 +1260,7 @@ export default function BrokerOnboardingClient() {
                               
                               {isUnlocked ? (
                                 <div className="flex gap-2">
-                                  {!isFinancingService && (
+                                  {!hasSingleEntryPointFlow && (
                                     <a
                                       href={selectedService.formLink}
                                       target="_blank"
@@ -1284,7 +1290,7 @@ export default function BrokerOnboardingClient() {
                               )}
                             </div>
                           </div>
-                          {isUnlocked && !isFinancingService && (
+                          {isUnlocked && !hasSingleEntryPointFlow && (
                             <div className="mt-2.5 bg-amber-500/10 border border-amber-500/20 rounded-xl p-3.5 flex items-start gap-2.5">
                               <AlertCircle size={16} className="text-amber-400 shrink-0 mt-0.5" />
                               <p className="text-[11px] text-amber-200/90 leading-relaxed">
