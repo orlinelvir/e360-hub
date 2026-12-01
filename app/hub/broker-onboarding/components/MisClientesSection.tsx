@@ -155,8 +155,14 @@ export default function MisClientesSection({ brokerName, crmLocationId, crmApiKe
           phone: cnt.phone || "+1 (917) 284-5636",
           serviceId: "business-loan",
           serviceName: "Cliente StartPoint CRM",
-          amount: Number(cnt.customFields?.find((f) => f.key === "monto_estimado")?.value) || 25000,
-          estimatedCommission: 1250,
+          // Antes caía en $25,000/$1,250 fijos sin importar el contacto — un
+          // contacto crudo de GHL nunca sometió ninguna solicitud real a E360,
+          // así que no existe ningún monto ni comisión que mostrar todavía
+          // (ver guards de "isGhlSyncOnly" más abajo, que ocultan la caja de
+          // Monto/Comisión para estos contactos en vez de enseñar un número
+          // inventado).
+          amount: Number(cnt.customFields?.find((f) => f.key === "monto_estimado")?.value) || 0,
+          estimatedCommission: 0,
           stage: cnt.tags?.includes("Aprobado") ? "approved" : cnt.tags?.includes("Sometido") ? "submitted" : "lead",
           createdAt: cnt.dateAdded ? cnt.dateAdded.split("T")[0] : new Date().toISOString().split("T")[0],
           lastActivity: "Sincronizado en vivo desde el CRM",
@@ -568,14 +574,20 @@ export default function MisClientesSection({ brokerName, crmLocationId, crmApiKe
     });
   }, [clients, searchQuery, selectedStage]);
 
-  // Cálculos de métricas
-  const totalVolume = useMemo(() => clients.reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0), [clients]);
-  const totalCommissions = useMemo(() => clients.reduce((acc, curr) => acc + (Number(curr.estimatedCommission) || 0), 0), [clients]);
+  // Cálculos de métricas — un contacto crudo sincronizado desde el CRM
+  // (source === "ghl_sync") nunca sometió una solicitud real a E360, así que
+  // no cuenta como "lead" ni aporta monto/comisión real a estos totales.
+  // Antes sí se mezclaba, e inflaba "Leads Activos"/"Volumen"/"Comisiones"
+  // con contactos que ni siquiera eligieron un servicio.
+  const realLeads = useMemo(() => clients.filter((c) => c.source !== "ghl_sync"), [clients]);
+  const rawContactCount = clients.length - realLeads.length;
+  const totalVolume = useMemo(() => realLeads.reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0), [realLeads]);
+  const totalCommissions = useMemo(() => realLeads.reduce((acc, curr) => acc + (Number(curr.estimatedCommission) || 0), 0), [realLeads]);
   const conversionRate = useMemo(() => {
-    if (clients.length === 0) return 0;
-    const closed = clients.filter(c => c.stage === "approved" || c.stage === "paid").length;
-    return Math.round((closed / clients.length) * 100);
-  }, [clients]);
+    if (realLeads.length === 0) return 0;
+    const closed = realLeads.filter(c => c.stage === "approved" || c.stage === "paid").length;
+    return Math.round((closed / realLeads.length) * 100);
+  }, [realLeads]);
 
   const copyToClipboard = (text: string, id: string) => {
     navigator.clipboard.writeText(text);
@@ -693,8 +705,10 @@ export default function MisClientesSection({ brokerName, crmLocationId, crmApiKe
               <Users size={16} />
             </div>
           </div>
-          <p className="text-2xl font-extrabold text-white mt-3">{clients.length}</p>
-          <p className="text-[10px] text-gray-500 mt-1">Total en tu pipeline</p>
+          <p className="text-2xl font-extrabold text-white mt-3">{realLeads.length}</p>
+          <p className="text-[10px] text-gray-500 mt-1">
+            {rawContactCount > 0 ? `Sometidos a E360 · +${rawContactCount} contacto(s) de CRM sin someter` : "Total en tu pipeline"}
+          </p>
         </div>
 
         <div className="bg-[#0A182D]/60 border border-gray-800/80 p-5 rounded-2xl">
@@ -850,7 +864,13 @@ export default function MisClientesSection({ brokerName, crmLocationId, crmApiKe
               cluster === "credit_repair"
                 ? CREDIT_REPAIR_STATUS_META[clientCreditRepairStatus || "pending_verification"]
                 : REVIEW_STATUS_META[clientReviewStatus];
-            const showApplicationStatus = APPLICATION_STATUS_CLUSTERS.includes(cluster);
+            // Contacto crudo sincronizado desde el CRM del broker — nunca
+            // sometió ninguna solicitud real a E360, así que no debe mostrar
+            // monto/comisión ni un estado de solicitud que no existe (ver
+            // mismo criterio de exclusión que ya usa el Master Feed de Casos,
+            // app/api/admin/cases/route.ts).
+            const isGhlSyncOnly = client.source === "ghl_sync";
+            const showApplicationStatus = APPLICATION_STATUS_CLUSTERS.includes(cluster) && !isGhlSyncOnly;
             // Sub-etapa del prestamista — solo mientras sigue "en revisión"
             // (una vez aprobado/declinado/fondeado, la etapa intermedia ya no
             // aporta nada). Nunca se muestra el nombre del prestamista en sí.
@@ -886,7 +906,11 @@ export default function MisClientesSection({ brokerName, crmLocationId, crmApiKe
                       <Building size={14} className="shrink-0" />
                       <span className="truncate">{client.serviceName}</span>
                     </p>
-                    {client.serviceId !== "credit-repair" && (
+                    {isGhlSyncOnly ? (
+                      <p className="text-[10px] text-gray-500 pt-1 border-t border-gray-800/60">
+                        Contacto importado de tu CRM — aún no sometido a ningún servicio E360.
+                      </p>
+                    ) : client.serviceId !== "credit-repair" && (
                       <div className="flex items-center justify-between text-xs pt-1 border-t border-gray-800/60">
                         <div>
                           <p className="text-[9px] text-gray-500 uppercase font-semibold">Monto</p>
@@ -900,7 +924,8 @@ export default function MisClientesSection({ brokerName, crmLocationId, crmApiKe
                     )}
                   </div>
 
-                  {/* Estado real de la solicitud, actualizado manualmente por E360 (Financiamiento/Seguros) */}
+                  {/* Estado real de la solicitud, actualizado manualmente por E360 (Financiamiento/Seguros) —
+                      nunca para un contacto crudo de CRM, que no tiene ninguna solicitud real que mostrar. */}
                   {showApplicationStatus && (
                     <div className={`flex items-center justify-between text-[10px] font-bold px-3 py-2 rounded-xl border ${applicationStatusInfo.bg} ${applicationStatusInfo.color} ${applicationStatusInfo.border}`}>
                       <span>Estado de tu Solicitud (E360)</span>
@@ -1089,6 +1114,7 @@ export default function MisClientesSection({ brokerName, crmLocationId, crmApiKe
 
                 {/* Estado real de la solicitud (Financiamiento/Seguros), solo lectura */}
                 {(() => {
+                  if (selectedClient.source === "ghl_sync") return null;
                   const cluster = resolvePipelineCluster(selectedClient.serviceId, selectedClient.serviceName);
                   if (!APPLICATION_STATUS_CLUSTERS.includes(cluster)) return null;
                   const { reviewStatus: selectedReviewStatus, creditRepairStatus: selectedCreditRepairStatus } = deriveCaseStatus(selectedClient, cluster);
@@ -1284,17 +1310,23 @@ export default function MisClientesSection({ brokerName, crmLocationId, crmApiKe
                             <span className="text-gray-400">Teléfono:</span>
                             <span className="font-bold text-white">{selectedClient.phone || "—"}</span>
                           </div>
-                          {!isCreditRepair && (
-                            <>
-                              <div className="flex justify-between">
-                                <span className="text-gray-400">Monto Solicitado:</span>
-                                <span className="font-bold text-white">${(Number(selectedClient.amount) || 0).toLocaleString()}</span>
-                              </div>
-                              <div className="flex justify-between">
-                                <span className="text-gray-400">Comisión Estimada Broker:</span>
-                                <span className="font-bold text-emerald-400">${(Number(selectedClient.estimatedCommission) || 0).toLocaleString()}</span>
-                              </div>
-                            </>
+                          {selectedClient.source === "ghl_sync" ? (
+                            <p className="text-[11px] text-gray-500 pt-1">
+                              Contacto importado de tu CRM — aún no sometido a ningún servicio E360, así que no tiene monto ni comisión todavía.
+                            </p>
+                          ) : (
+                            !isCreditRepair && (
+                              <>
+                                <div className="flex justify-between">
+                                  <span className="text-gray-400">Monto Solicitado:</span>
+                                  <span className="font-bold text-white">${(Number(selectedClient.amount) || 0).toLocaleString()}</span>
+                                </div>
+                                <div className="flex justify-between">
+                                  <span className="text-gray-400">Comisión Estimada Broker:</span>
+                                  <span className="font-bold text-emerald-400">${(Number(selectedClient.estimatedCommission) || 0).toLocaleString()}</span>
+                                </div>
+                              </>
+                            )
                           )}
                           <div className="flex justify-between">
                             <span className="text-gray-400">Fecha de Ingreso:</span>

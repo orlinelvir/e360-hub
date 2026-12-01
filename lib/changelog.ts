@@ -585,6 +585,15 @@ export const CHANGELOG: ChangelogEntry[] = [
     title: "Recursos: una sola tarjeta para el Generador de Guiones",
     description: "Las tarjetas de \"Plantillas de Redes Sociales\" y \"Scripts de Venta\" (contenido fijo, sin personalizar) se reemplazaron por un acceso directo al Generador de Guiones, que genera el guion o el paquete de marketing con los datos reales de tu cliente.",
     tabHint: "Recursos"
+  },
+  {
+    id: 62,
+    date: "2026-12-01",
+    audience: "broker",
+    icon: "Users",
+    title: "Mis Clientes: ya no se mezclan contactos de tu CRM con leads reales",
+    description: "Los contactos importados de tu subcuenta CRM (sin ningún servicio sometido todavía) ya no aparecen con un monto/comisión inventado ni con un estado de solicitud de E360 que nunca existió — ahora se marcan claramente como \"Contacto CRM, sin someter\". \"Leads Activos\", \"Volumen\", \"Comisiones\" y \"Tasa de Conversión\" ahora solo cuentan tus solicitudes reales sometidas a E360.",
+    tabHint: "Mis Clientes (CRM)"
   }
 ];
 

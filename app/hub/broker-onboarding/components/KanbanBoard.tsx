@@ -90,9 +90,12 @@ export default function KanbanBoard({
           const stageInfo = stageLabels[stageKey] || stageLabels.lead;
           const stageClients = clients.filter((c) => c.stage === stageKey);
 
-          // Métricas de la columna
-          const totalVolume = stageClients.reduce((acc, c) => acc + (Number(c.amount) || 0), 0);
-          const totalCommission = stageClients.reduce((acc, c) => acc + (Number(c.estimatedCommission) || 0), 0);
+          // Métricas de la columna — un contacto crudo de CRM (source ===
+          // "ghl_sync") nunca sometió una solicitud real, así que no aporta
+          // monto/comisión real a estos subtotales.
+          const realStageClients = stageClients.filter((c) => c.source !== "ghl_sync");
+          const totalVolume = realStageClients.reduce((acc, c) => acc + (Number(c.amount) || 0), 0);
+          const totalCommission = realStageClients.reduce((acc, c) => acc + (Number(c.estimatedCommission) || 0), 0);
 
           const isOver = dragOverStage === stageKey;
 
@@ -162,7 +165,11 @@ export default function KanbanBoard({
                       cluster === "credit_repair"
                         ? CREDIT_REPAIR_STATUS_META[creditRepairStatus || "pending_verification"]
                         : REVIEW_STATUS_META[reviewStatus];
-                    const showApplicationStatus = applicationStatusClusters.includes(cluster);
+                    // Contacto crudo de CRM — nunca sometió una solicitud real,
+                    // así que no debe enseñar monto/comisión ni un estado de
+                    // solicitud que no existe.
+                    const isGhlSyncOnly = client.source === "ghl_sync";
+                    const showApplicationStatus = applicationStatusClusters.includes(cluster) && !isGhlSyncOnly;
 
                     const currentIndex = STAGE_ORDER.indexOf(client.stage);
                     const hasPrev = currentIndex > 0;
@@ -193,7 +200,9 @@ export default function KanbanBoard({
                         </h4>
 
                         {/* Montos Financieros */}
-                        {client.serviceId !== "credit-repair" && (
+                        {isGhlSyncOnly ? (
+                          <div className="text-[9px] text-gray-500 mt-2">Contacto CRM, sin someter</div>
+                        ) : client.serviceId !== "credit-repair" && (
                           <div className="flex items-center justify-between text-[11px] mt-2 py-1.5 px-2 rounded-lg bg-[#0A182D]/80 border border-gray-900">
                             <span className="text-gray-300 font-bold">
                               ${safeAmount.toLocaleString()}
