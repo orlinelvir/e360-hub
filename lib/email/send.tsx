@@ -14,6 +14,7 @@ import NewCreditRepairApplicationEmail from "./templates/NewCreditRepairApplicat
 import NewCaseStaffEmail from "./templates/NewCaseStaffEmail";
 import TicketUpdateEmail, { TicketUpdateKind } from "./templates/TicketUpdateEmail";
 import TaxAutomationEmail from "./templates/TaxAutomationEmail";
+import RoundReportEmail, { RoundReportEmailProps, RoundReportRecipientType } from "./templates/RoundReportEmail";
 
 /**
  * Envío de notificaciones al broker. Nunca debe tumbar la acción principal
@@ -83,6 +84,7 @@ export async function sendCreditRepairStatusEmail(params: CreditRepairStatusEmai
     paused: `⏸ Pausado: ${params.clientName}`,
     cancelled: `⚠️ Cancelado: ${params.clientName}`,
     declined: `⚠️ Declinado: ${params.clientName}`,
+    completed: `🎉 Completado: ${params.clientName}`,
   };
 
   try {
@@ -542,5 +544,76 @@ export async function sendTaxAutomationEmail(params: TaxAutomationEmailParams): 
     });
   } catch (err) {
     console.error("Error enviando email de automatización de Oficina Virtual:", err);
+  }
+}
+
+interface RoundReportEmailParams {
+  to: string;
+  recipientFirstName: string;
+  recipientType: RoundReportRecipientType;
+  clientName: string;
+  roundNumber: number;
+  isFinalRound: boolean;
+  cutoffDate: string;
+  scores: RoundReportEmailProps["scores"];
+  scoreBracketLabel: string;
+  factorUpdates: { deletions: number; additions: number };
+  diagnosisNarrative: string;
+  clientInstructions: string;
+  legalStrategy: string;
+  paymentLink?: string;
+  attachments?: { filename: string; content: Buffer }[];
+}
+
+// Único correo de todo el Hub que puede ir directo al cliente final (o al
+// propio miembro de staff, en un caso de auto-referido) — excepción
+// documentada e intencional, ver nota al inicio de este archivo. El Centro de
+// Rondas de Reparación de Crédito compone el reporte por ronda (scores,
+// diagnóstico, estrategia) y lo manda con adjuntos reales (imagen de score,
+// PDF del reporte) usando `attachments` de Resend — primer uso de esa
+// capacidad en este archivo. Reporta el resultado real (como
+// sendBrokerNoteEmail/sendMissingApplicationEmail) porque quien llama necesita
+// saber con certeza si el correo con sus adjuntos salió antes de marcar la
+// ronda como "enviada" en Firestore.
+export async function sendRoundReportEmail(params: RoundReportEmailParams): Promise<{ sent: boolean; error?: string }> {
+  const resend = getResendClient();
+  if (!resend) return { sent: false, error: "Resend no está configurado en el servidor (falta RESEND_API_KEY)." };
+  if (!params.to) return { sent: false, error: "No hay un correo de destino para el reporte de ronda." };
+
+  const subject = `Resultados R${params.roundNumber}${params.isFinalRound ? " (Final)" : ""}, Auditoría Técnica${
+    params.isFinalRound ? " y Cierre" : " y Plan de Ataque"
+  } - ${params.clientName}`;
+
+  try {
+    await resend.emails.send({
+      from: EMAIL_FROM,
+      to: params.to,
+      subject,
+      react: (
+        <RoundReportEmail
+          recipientFirstName={params.recipientFirstName}
+          recipientType={params.recipientType}
+          clientName={params.clientName}
+          roundNumber={params.roundNumber}
+          isFinalRound={params.isFinalRound}
+          cutoffDate={params.cutoffDate}
+          scores={params.scores}
+          scoreBracketLabel={params.scoreBracketLabel}
+          factorUpdates={params.factorUpdates}
+          diagnosisNarrative={params.diagnosisNarrative}
+          clientInstructions={params.clientInstructions}
+          legalStrategy={params.legalStrategy}
+          paymentLink={params.paymentLink}
+        />
+      ),
+      ...(params.attachments && params.attachments.length > 0
+        ? { attachments: params.attachments.map((a) => ({ filename: a.filename, content: a.content })) }
+        : {}),
+    });
+    return { sent: true };
+  } catch (err) {
+    console.error("Error enviando email de reporte de ronda:", err);
+    const message = err instanceof Error ? err.message : "Error desconocido al enviar el correo.";
+    return { sent: false, error: message };
   }
 }

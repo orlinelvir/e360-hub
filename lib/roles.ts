@@ -47,6 +47,14 @@ export const ROLE_DEFINITIONS: RoleDefinition[] = [
     color: "cyan"
   },
   {
+    id: "specialist_credit_repair",
+    name: "Especialista de Reparación de Crédito",
+    description: "Gestión exclusiva del Centro de Rondas: roster de clientes, composición y envío de reportes de ronda, seguimiento del fee de $10.",
+    allowedClusters: ["credit_repair"],
+    permissions: ["view_cases", "edit_cases", "add_notes"],
+    color: "rose"
+  },
+  {
     id: "specialist_corporate",
     name: "Especialista Corporativo & Taxes",
     description: "Gestión de registros de LLC, preparación de taxes, inmigración (USCIS), nómina y POS.",
@@ -157,7 +165,7 @@ const TICKET_CATEGORY_ROLES: Record<string, string[]> = {
   ghl_crm: ["support_agent", "admin"],
   commission: ["admin"],
   underwriting: ["underwriter_mca", "specialist_real_estate", "specialist_insurance", "support_agent", "admin"],
-  credit_repair: ["support_agent", "admin"],
+  credit_repair: ["specialist_credit_repair", "support_agent", "admin"],
   onboarding: ["onboarding_member", "support_agent", "admin"],
   marketing: ["support_agent", "admin"],
   corporate_tax: ["specialist_corporate", "support_agent", "admin"]

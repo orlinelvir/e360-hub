@@ -27,7 +27,8 @@ import {
   ScanSearch,
   MessageCircle,
   BookOpen,
-  ScrollText
+  ScrollText,
+  Scale
 } from "lucide-react";
 
 import { servicesData, ServiceDetail } from "./data/services";
@@ -49,9 +50,10 @@ import CreditReportReviewSection from "./components/credit-report/CreditReportRe
 import WhatsNewModal from "./components/changelog/WhatsNewModal";
 import SupportChatBubble from "./components/support/SupportChatBubble";
 import ScriptsSection from "./components/ScriptsSection";
+import CreditRepairRoundsSection from "./components/CreditRepairRoundsSection";
 import { ActiveTab } from "./types";
 import { useAuth } from "@/components/AuthProvider";
-import { isMasterAdminEmail } from "@/lib/roles";
+import { isMasterAdminEmail, getRoleDefinition } from "@/lib/roles";
 import { resolvePipelineCluster } from "@/lib/service-routing";
 
 export default function BrokerOnboardingClient() {
@@ -124,6 +126,10 @@ export default function BrokerOnboardingClient() {
   const isAdmin = userRole === "admin";
   const isStaff = userRole !== "broker" && Boolean(userRole);
   const canAccessAdmin = isAdmin || isStaff;
+  // Centro de Rondas — exclusivo de staff con acceso a la vertical
+  // credit_repair (specialist_credit_repair, support_agent, admin), no todo
+  // el staff genérico.
+  const canAccessCreditRepairRounds = isStaff && Boolean(getRoleDefinition(userRole)?.allowedClusters.includes("credit_repair"));
 
   const [prevProfile, setPrevProfile] = useState(profile);
   if (profile !== prevProfile) {
@@ -591,6 +597,7 @@ export default function BrokerOnboardingClient() {
                     label: "Equipo E360",
                     items: [
                       ...(isStaff ? [{ id: "mis-horas", label: "Mis Horas", icon: Clock }] : []),
+                      ...(canAccessCreditRepairRounds ? [{ id: "rondas-credito", label: "Centro de Rondas", icon: Scale }] : []),
                       ...(isAdmin
                         ? [{ id: "admin", label: "Torre de Control", icon: ShieldCheck }]
                         : isStaff
@@ -738,6 +745,7 @@ export default function BrokerOnboardingClient() {
                     { id: "recursos", label: "Recursos" },
                     { id: "perfil", label: "Perfil" },
                     ...(isStaff ? [{ id: "mis-horas", label: "Mis Horas" }] : []),
+                    ...(canAccessCreditRepairRounds ? [{ id: "rondas-credito", label: "Rondas" }] : []),
                     ...(isAdmin ? [{ id: "admin", label: "Torre Control" }] : isStaff ? [{ id: "admin", label: "Casos" }] : [])
                   ].map((tab) => (
                     <button
@@ -963,6 +971,12 @@ export default function BrokerOnboardingClient() {
             {activeTab === "mis-horas" && isStaff && (
               <main className="flex-grow min-w-0 max-w-7xl mx-auto w-full px-6 py-8">
                 <MisHorasSection />
+              </main>
+            )}
+
+            {activeTab === "rondas-credito" && canAccessCreditRepairRounds && (
+              <main className="flex-grow min-w-0 max-w-7xl mx-auto w-full px-6 py-8">
+                <CreditRepairRoundsSection />
               </main>
             )}
 

@@ -74,11 +74,14 @@ export const SYNC_STATUS_META: Record<SyncStatus, StatusMeta> = {
 // Reparación de Crédito es una suscripción de $10/mes, no un préstamo —
 // "Aprobar / Declinar / Marcar Fondeado" (ReviewStatus de arriba) no tiene
 // sentido ahí ("Fondeado" en particular: no hay ningún monto que se
-// desembolse). Vocabulario aparte, específico para este cluster.
-export type CreditRepairStatus = "pending_verification" | "active" | "paused" | "cancelled" | "declined";
+// desembolse). Vocabulario aparte, específico para este cluster. "completed"
+// es el cierre exitoso del programa (ronda final enviada, ver Centro de
+// Rondas) — distinto de "cancelled"/"declined", que implican que el
+// programa se detuvo sin terminarlo.
+export type CreditRepairStatus = "pending_verification" | "active" | "paused" | "cancelled" | "declined" | "completed";
 
 export const VALID_CREDIT_REPAIR_STATUSES: CreditRepairStatus[] = [
-  "pending_verification", "active", "paused", "cancelled", "declined"
+  "pending_verification", "active", "paused", "cancelled", "declined", "completed"
 ];
 
 export const CREDIT_REPAIR_STATUS_META: Record<CreditRepairStatus, StatusMeta> = {
@@ -86,7 +89,8 @@ export const CREDIT_REPAIR_STATUS_META: Record<CreditRepairStatus, StatusMeta> =
   active: { label: "Activo", color: "text-emerald-400", bg: "bg-emerald-500/10", border: "border-emerald-500/30" },
   paused: { label: "Pausado", color: "text-blue-400", bg: "bg-blue-500/10", border: "border-blue-500/30" },
   cancelled: { label: "Cancelado", color: "text-gray-400", bg: "bg-gray-500/10", border: "border-gray-500/30" },
-  declined: { label: "Declinado", color: "text-red-400", bg: "bg-red-500/10", border: "border-red-500/30" }
+  declined: { label: "Declinado", color: "text-red-400", bg: "bg-red-500/10", border: "border-red-500/30" },
+  completed: { label: "Completado", color: "text-cyan-400", bg: "bg-cyan-500/10", border: "border-cyan-500/30" }
 };
 
 export function isValidCreditRepairStatus(value: string | undefined): value is CreditRepairStatus {
@@ -167,7 +171,7 @@ export function deriveCaseStatus(
     // muestra como texto (eso lo hace CREDIT_REPAIR_STATUS_META).
     const reviewStatus: ReviewStatus =
       creditRepairStatus === "pending_verification" ? "pending_docs" :
-      creditRepairStatus === "active" ? "funded" :
+      creditRepairStatus === "active" || creditRepairStatus === "completed" ? "funded" :
       "rejected"; // paused / cancelled / declined — ya no requieren seguimiento
 
     return { reviewStatus, syncStatus, creditRepairStatus };

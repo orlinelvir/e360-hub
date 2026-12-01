@@ -594,6 +594,15 @@ export const CHANGELOG: ChangelogEntry[] = [
     title: "Mis Clientes: ya no se mezclan contactos de tu CRM con leads reales",
     description: "Los contactos importados de tu subcuenta CRM (sin ningún servicio sometido todavía) ya no aparecen con un monto/comisión inventado ni con un estado de solicitud de E360 que nunca existió — ahora se marcan claramente como \"Contacto CRM, sin someter\". \"Leads Activos\", \"Volumen\", \"Comisiones\" y \"Tasa de Conversión\" ahora solo cuentan tus solicitudes reales sometidas a E360.",
     tabHint: "Mis Clientes (CRM)"
+  },
+  {
+    id: 63,
+    date: "2026-12-01",
+    audience: "staff",
+    icon: "Scale",
+    title: "Nuevo: Centro de Rondas de Reparación de Crédito",
+    description: "Compón y envía el reporte técnico de cada ronda (puntajes, diagnóstico, estrategia legal) directo desde el Hub, con redacción asistida por IA en tu propia voz y adjuntos reales por correo — ya no hace falta Gmail. Funciona también para clientes sin broker o donde el broker es su propio cliente, sin pasar por el Master de Casos. Marca la ronda final y el caso se cierra solo, sin cobrar fee.",
+    tabHint: "Centro de Rondas"
   }
 ];
 

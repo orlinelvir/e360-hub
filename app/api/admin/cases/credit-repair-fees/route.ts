@@ -3,6 +3,7 @@ import type { QueryDocumentSnapshot } from "firebase-admin/firestore";
 import { verifyAuthToken, adminDb, adminStorage } from "@/lib/firebase-admin";
 import { resolveUserRole, hasPermission, getRoleDefinition } from "@/lib/roles";
 import { resolvePipelineCluster } from "@/lib/service-routing";
+import { resolveCaseDocRef, CreditRepairCaseRef } from "@/lib/services/credit-repair-roster";
 
 const SIGNED_URL_EXPIRY_MS = 15 * 60 * 1000;
 
@@ -51,17 +52,23 @@ export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const brokerId = searchParams.get("brokerId");
   const clientId = searchParams.get("clientId");
+  // Caso solo-roster (sin broker, ver lib/services/credit-repair-roster.ts) —
+  // mismo historial de fees, distinta ruta de origen.
+  const rosterClientId = searchParams.get("rosterClientId");
 
   try {
-    if (brokerId && clientId) {
+    if ((brokerId && clientId) || rosterClientId) {
       // Historial completo de un caso puntual.
-      const clientRef = adminDb.collection("brokers").doc(brokerId).collection("clients").doc(clientId);
+      const caseRef: CreditRepairCaseRef = rosterClientId ? { rosterClientId } : { brokerId: brokerId!, clientId: clientId! };
+      const clientRef = resolveCaseDocRef(caseRef);
       const clientSnap = await clientRef.get();
       if (!clientSnap.exists) {
         return NextResponse.json({ error: "Caso no encontrado" }, { status: 404 });
       }
       const client = clientSnap.data()!;
-      const cluster = resolvePipelineCluster(client.serviceId, client.serviceName);
+      // Un caso solo-roster siempre es credit_repair por definición (no tiene
+      // serviceId/serviceName que resolver).
+      const cluster = rosterClientId ? "credit_repair" : resolvePipelineCluster(client.serviceId, client.serviceName);
       if (cluster !== "credit_repair") {
         return NextResponse.json({ error: "El seguimiento de fees solo aplica a Reparación de Crédito" }, { status: 400 });
       }
@@ -106,24 +113,35 @@ export async function GET(request: Request) {
         const round = roundDoc.data();
         const clientRef = roundDoc.ref.parent.parent;
         if (!clientRef) return null;
+        // Distingue brokers/{bid}/clients/{cid}/feeRounds (cluster a resolver)
+        // de creditRepairClients/{id}/feeRounds (siempre credit_repair, sin
+        // broker obligatorio — ver lib/services/credit-repair-roster.ts).
+        const isRosterOnly = clientRef.parent.id === "creditRepairClients";
         const clientSnap = await clientRef.get();
         if (!clientSnap.exists) return null;
         const client = clientSnap.data()!;
-        const cluster = resolvePipelineCluster(client.serviceId, client.serviceName);
+        const cluster = isRosterOnly ? "credit_repair" : resolvePipelineCluster(client.serviceId, client.serviceName);
         if (cluster !== "credit_repair") return null;
 
-        const brokerId = clientRef.parent.parent?.id || (round.brokerId as string) || "";
-        if (!brokerCache.has(brokerId)) {
-          const bSnap = await adminDb!.collection("brokers").doc(brokerId).get();
-          brokerCache.set(brokerId, { name: bSnap.data()?.displayName || bSnap.data()?.name || brokerId });
+        const brokerId = isRosterOnly
+          ? (client.linkedBrokerId as string) || ""
+          : clientRef.parent.parent?.id || (round.brokerId as string) || "";
+        let brokerName = "Directo / Sin broker";
+        if (brokerId) {
+          if (!brokerCache.has(brokerId)) {
+            const bSnap = await adminDb!.collection("brokers").doc(brokerId).get();
+            brokerCache.set(brokerId, { name: bSnap.data()?.displayName || bSnap.data()?.name || brokerId });
+          }
+          brokerName = brokerCache.get(brokerId)!.name;
         }
 
         const daysSince = Math.floor((Date.now() - new Date(round.createdAt).getTime()) / (1000 * 60 * 60 * 24));
 
         return {
           brokerId,
-          brokerName: brokerCache.get(brokerId)!.name,
+          brokerName,
           clientId: clientRef.id,
+          rosterClientId: isRosterOnly ? clientRef.id : undefined,
           clientName: client.name || "Cliente",
           monitoringStatus: client.monitoringStatus || "unknown",
           roundId: roundDoc.id,
@@ -160,22 +178,26 @@ export async function PATCH(request: Request) {
 
   try {
     const body = await request.json();
-    const { brokerId, clientId, roundId, status, note } = body;
+    const { brokerId, clientId, rosterClientId, roundId, status, note } = body;
 
-    if (!brokerId || !clientId || !roundId) {
-      return NextResponse.json({ error: "brokerId, clientId y roundId son requeridos" }, { status: 400 });
+    if ((!brokerId || !clientId) && !rosterClientId) {
+      return NextResponse.json({ error: "brokerId+clientId o rosterClientId son requeridos" }, { status: 400 });
+    }
+    if (!roundId) {
+      return NextResponse.json({ error: "roundId es requerido" }, { status: 400 });
     }
     if (status !== "paid" && status !== "pending_review") {
       return NextResponse.json({ error: "status inválido" }, { status: 400 });
     }
 
-    const clientRef = adminDb.collection("brokers").doc(brokerId).collection("clients").doc(clientId);
+    const caseRef: CreditRepairCaseRef = rosterClientId ? { rosterClientId } : { brokerId, clientId };
+    const clientRef = resolveCaseDocRef(caseRef);
     const clientSnap = await clientRef.get();
     if (!clientSnap.exists) {
       return NextResponse.json({ error: "Caso no encontrado" }, { status: 404 });
     }
     const client = clientSnap.data()!;
-    const cluster = resolvePipelineCluster(client.serviceId, client.serviceName);
+    const cluster = rosterClientId ? "credit_repair" : resolvePipelineCluster(client.serviceId, client.serviceName);
     if (cluster !== "credit_repair") {
       return NextResponse.json({ error: "El seguimiento de fees solo aplica a Reparación de Crédito" }, { status: 400 });
     }

@@ -1,4 +1,4 @@
-export type ActiveTab = "inicio" | "clientes" | "oficina-virtual" | "taxes" | "revisor-credito" | "guiones" | "soporte" | "perfil" | "admin" | "recursos" | "mis-horas";
+export type ActiveTab = "inicio" | "clientes" | "oficina-virtual" | "taxes" | "revisor-credito" | "guiones" | "soporte" | "perfil" | "admin" | "recursos" | "mis-horas" | "rondas-credito";
 
 export type PipelineStage =
   | "lead"

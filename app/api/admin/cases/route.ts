@@ -32,23 +32,27 @@ const CREDIT_REPAIR_STATUS_LABELS: Record<CreditRepairEmailStatus, string> = {
   active: "activo",
   paused: "pausado",
   cancelled: "cancelado",
-  declined: "declinado"
+  declined: "declinado",
+  completed: "completado"
 };
 
 // "pending_verification" es el estado inicial, nunca una transición real —
 // no amerita correo/notificación al broker.
-const NOTIFIABLE_CREDIT_REPAIR_STATUSES: CreditRepairEmailStatus[] = ["active", "paused", "cancelled", "declined"];
+const NOTIFIABLE_CREDIT_REPAIR_STATUSES: CreditRepairEmailStatus[] = ["active", "paused", "cancelled", "declined", "completed"];
 
 // Mapeo a los "type" que soporta CRC (ver lib/credit-repair-cloud.ts) — "Lead"
 // es el único usado hasta ahora (al crear). Sincronización best-effort: si
 // CRC rechaza el ID (ver updateCRCLead) no debe tumbar el cambio de estado
-// real, que vive en Firestore.
+// real, que vive en Firestore. "completed" no tiene un "type" de CRC que le
+// corresponda (CRC no distingue "programa terminado con éxito" de
+// "inactivo") — se deja sin sincronizar, igual que pending_verification.
 const CRC_TYPE_BY_STATUS: Record<CreditRepairStatus, CRCLeadType | null> = {
   pending_verification: null,
   active: "Lead",
   paused: "Suspended",
   cancelled: "Inactive",
-  declined: "Lead/Inactive"
+  declined: "Lead/Inactive",
+  completed: null
 };
 
 export async function GET(request: Request) {

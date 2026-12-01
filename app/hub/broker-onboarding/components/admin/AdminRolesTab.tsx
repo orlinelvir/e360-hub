@@ -204,6 +204,8 @@ export default function AdminRolesTab({
         return <span className="px-2.5 py-1 bg-amber-500/20 text-amber-300 border border-amber-500/40 rounded-lg text-xs font-bold font-mono">🏢 Taxes & Corp Specialist</span>;
       case "indigo":
         return <span className="px-2.5 py-1 bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 rounded-lg text-xs font-bold font-mono">🎧 Soporte & Ops</span>;
+      case "rose":
+        return <span className="px-2.5 py-1 bg-rose-500/20 text-rose-300 border border-rose-500/40 rounded-lg text-xs font-bold font-mono">⚖️ Reparación de Crédito Specialist</span>;
       default:
         return <span className="px-2.5 py-1 bg-gray-800 text-gray-300 border border-gray-700 rounded-lg text-xs font-bold font-mono">{roleId}</span>;
     }
@@ -492,6 +494,7 @@ export default function AdminRolesTab({
                   <option value="specialist_real_estate">🏠 Especialista Real Estate & Hipotecas</option>
                   <option value="specialist_insurance">🛡️ Especialista de Seguros</option>
                   <option value="specialist_corporate">🏢 Especialista Corporativo & Taxes (RL)</option>
+                  <option value="specialist_credit_repair">⚖️ Especialista de Reparación de Crédito</option>
                   <option value="support_agent">🎧 Agente de Soporte & Operaciones</option>
                   <option value="broker">👤 Broker Estándar (Revocar permisos especiales)</option>
                 </select>

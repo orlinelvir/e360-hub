@@ -6,7 +6,10 @@ import { APP_BASE_URL } from "../client";
 // $10/mes, no un préstamo, así que "Aprobado/Declinado/Fondeado" (ver
 // CaseStatusEmail.tsx) no aplica acá. No incluye "pending_verification": ese
 // es el estado inicial, nunca una transición que amerite avisar al broker.
-export type CreditRepairEmailStatus = "active" | "paused" | "cancelled" | "declined";
+// "completed" normalmente ya se notifica con el correo de la ronda final
+// (ver RoundReportEmail.tsx) — este cubre el caso de que se marque completado
+// a mano desde el Master de Casos, sin pasar por el Centro de Rondas.
+export type CreditRepairEmailStatus = "active" | "paused" | "cancelled" | "declined" | "completed";
 
 interface CreditRepairStatusEmailProps {
   brokerName: string;
@@ -50,6 +53,14 @@ const STATUS_META: Record<
     icon: "✕",
     nextSteps:
       "El cliente no calificó para el programa de Reparación de Crédito. Es buen momento para contactarlo y ofrecerle otra opción de nuestro catálogo.",
+  },
+  completed: {
+    label: "Completado",
+    color: "#00E0F0",
+    bg: "#0E3A40",
+    icon: "✓",
+    nextSteps:
+      "El cliente terminó el programa de Reparación de Crédito. El expediente queda archivado — no se generarán más rondas de seguimiento ni fees.",
   },
 };
 

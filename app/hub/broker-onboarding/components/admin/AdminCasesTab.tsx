@@ -1616,7 +1616,8 @@ export default function AdminCasesTab({ cases, loading, onRefresh, focusCase, on
     active: CheckCircle2,
     paused: PauseCircle,
     cancelled: XCircle,
-    declined: XCircle
+    declined: XCircle,
+    completed: CheckCircle2
   };
 
   const getCreditRepairBadge = (st?: string) => {
