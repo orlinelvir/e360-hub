@@ -40,7 +40,8 @@ import {
   Percent,
   Image as ImageIcon,
   Archive,
-  Bot
+  Bot,
+  ScrollText
 } from "lucide-react";
 import { ChangelogEntry } from "@/lib/changelog";
 
@@ -80,7 +81,8 @@ const ICON_MAP: Record<string, typeof Sparkles> = {
   Percent,
   ImageIcon,
   Archive,
-  Bot
+  Bot,
+  ScrollText
 };
 
 export default function WhatsNewModal() {

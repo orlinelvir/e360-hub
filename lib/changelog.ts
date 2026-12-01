@@ -549,6 +549,15 @@ export const CHANGELOG: ChangelogEntry[] = [
     title: "Financiamiento: etapa de prestamista + comisión corregida en Métricas",
     description: "El Master Feed de Casos de Financiamiento/Real Estate ahora tiene un campo para marcar la etapa visible al broker (enviado a prestamista, documentos solicitados, aprobación condicional) y un campo interno de prestamista/fondeador (nunca visible para el broker, carga bajo demanda). También se corrigió Métricas: Reparación de Crédito ya no aparece con una comisión inventada de $250 (no maneja comisión en el Hub).",
     tabHint: "Torre de Control → Master Feed de Casos / Métricas"
+  },
+  {
+    id: 58,
+    date: "2026-11-30",
+    audience: "broker",
+    icon: "ScrollText",
+    title: "Nuevo: Generador de Guiones",
+    description: "Llena los datos que ya te dio tu cliente (servicio, ciudad, monto, crédito, etc.) y genera un guion de llamada completo adaptado a su caso — o genera un paquete de marketing completo (ganchos, flyer, video, VSL, página de funnel y seguimiento de CRM) para el servicio y cliente ideal que elijas. Todo listo para copiar con un clic.",
+    tabHint: "Guiones de Venta"
   }
 ];
 
