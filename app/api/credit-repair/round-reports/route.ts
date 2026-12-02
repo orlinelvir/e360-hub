@@ -250,7 +250,8 @@ export async function POST(request: Request) {
         chargeOffs: Array.isArray(diagnosis.chargeOffs) ? diagnosis.chargeOffs : [],
         collections: Array.isArray(diagnosis.collections) ? diagnosis.collections : [],
         collectionsClean: Boolean(diagnosis.collectionsClean),
-        other: diagnosis.other || undefined
+        other: diagnosis.other || undefined,
+        identityIssues: Array.isArray(diagnosis.identityIssues) ? diagnosis.identityIssues : []
       },
       draftedSections: { diagnosisNarrative, clientInstructions, legalStrategy },
       feeRoundId,

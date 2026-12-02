@@ -21,7 +21,12 @@ export interface CreditRepairRosterClient {
   linkedBrokerName?: string;
   linkedBrokerEmail?: string;
   monitoringStatus?: string;
+  monitoringStatusUpdatedAt?: string;
   existingPlatform?: string;
+  // Espejo del mismo patrón que ya usan los casos admitidos — se escribe
+  // desde /api/credit-repair/round-reports al enviar una ronda, no aquí.
+  feeRoundStatus?: string;
+  feeRoundNumber?: number;
   status: CreditRepairStatus;
   currentRoundNumber: number;
   notes?: string;
@@ -112,6 +117,7 @@ export interface RoundReportData {
     collections: { issuer: string; balance: number; status: string }[];
     collectionsClean: boolean;
     other?: string;
+    identityIssues?: string[];
   };
   draftedSections: {
     diagnosisNarrative: string;

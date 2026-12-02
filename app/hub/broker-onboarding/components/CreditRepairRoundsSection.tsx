@@ -16,9 +16,16 @@ import {
   Mail,
   CheckCircle2,
   Paperclip,
-  ExternalLink
+  ExternalLink,
+  ShieldAlert,
+  AlertTriangle
 } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
+import { readPdfFile, pdfPagesToImages, compressImageFile, blobToBase64 } from "./credit-report/pdf-reader";
+
+// Debe coincidir con MAX_IMAGES del lado del servidor
+// (app/api/credit-repair/round-reports/extract/route.ts).
+const MAX_EXTRACTION_IMAGES = 70;
 
 // ---- Tipos ----
 
@@ -35,6 +42,9 @@ interface UnifiedCase {
   currentRoundNumber: number;
   brokerName?: string;
   brokerEmail?: string;
+  monitoringStatus?: string;
+  feeRoundStatus?: string;
+  existingPlatform?: string;
 }
 
 interface BureauScoreInput {
@@ -93,6 +103,7 @@ export default function CreditRepairRoundsSection() {
   const [showAddRoster, setShowAddRoster] = useState(false);
   const [composerCase, setComposerCase] = useState<UnifiedCase | null>(null);
   const [historyCase, setHistoryCase] = useState<UnifiedCase | null>(null);
+  const [monitoringCase, setMonitoringCase] = useState<UnifiedCase | null>(null);
 
   const load = useCallback(async () => {
     if (!user) return;
@@ -114,10 +125,12 @@ export default function CreditRepairRoundsSection() {
         id: string; brokerId: string; brokerName?: string; brokerEmail?: string;
         name: string; email: string; phone?: string; pipelineCluster: string;
         feeRoundNumber?: number; creditRepairStatus?: string; archived?: boolean;
+        monitoringStatus?: string; feeRoundStatus?: string;
       }
       interface RawRosterClient {
         id: string; name: string; email: string; phone?: string; status: string;
         currentRoundNumber?: number; linkedBrokerName?: string; linkedBrokerEmail?: string;
+        monitoringStatus?: string; feeRoundStatus?: string; existingPlatform?: string;
       }
 
       const admitted: UnifiedCase[] = ((casesData.cases || []) as RawAdmittedCase[])
@@ -133,7 +146,9 @@ export default function CreditRepairRoundsSection() {
           status: c.creditRepairStatus || "pending_verification",
           currentRoundNumber: c.feeRoundNumber || 0,
           brokerName: c.brokerName,
-          brokerEmail: c.brokerEmail
+          brokerEmail: c.brokerEmail,
+          monitoringStatus: c.monitoringStatus,
+          feeRoundStatus: c.feeRoundStatus
         }));
 
       const roster: UnifiedCase[] = ((rosterData.clients || []) as RawRosterClient[]).map((c) => ({
@@ -146,7 +161,10 @@ export default function CreditRepairRoundsSection() {
         status: c.status,
         currentRoundNumber: c.currentRoundNumber || 0,
         brokerName: c.linkedBrokerName,
-        brokerEmail: c.linkedBrokerEmail
+        brokerEmail: c.linkedBrokerEmail,
+        monitoringStatus: c.monitoringStatus,
+        feeRoundStatus: c.feeRoundStatus,
+        existingPlatform: c.existingPlatform
       }));
 
       setCases([...admitted, ...roster].sort((a, b) => a.name.localeCompare(b.name)));
@@ -242,6 +260,22 @@ export default function CreditRepairRoundsSection() {
                 <span className="text-gray-400">Ronda actual: <strong className="text-white">{c.currentRoundNumber}</strong></span>
               </div>
               {c.brokerName && <p className="text-[11px] text-gray-500">Broker: {c.brokerName}</p>}
+
+              {(c.monitoringStatus === "inactive" || c.feeRoundStatus === "pending_review") && (
+                <div className="flex flex-wrap gap-1.5">
+                  {c.monitoringStatus === "inactive" && (
+                    <span className="inline-flex items-center gap-1 px-2 py-1 bg-red-500/10 text-red-400 border border-red-500/30 rounded-lg text-[10px] font-bold">
+                      <ShieldAlert size={11} /> Monitoreo inactivo
+                    </span>
+                  )}
+                  {c.feeRoundStatus === "pending_review" && (
+                    <span className="inline-flex items-center gap-1 px-2 py-1 bg-amber-500/10 text-amber-400 border border-amber-500/30 rounded-lg text-[10px] font-bold">
+                      <AlertTriangle size={11} /> Fee pendiente
+                    </span>
+                  )}
+                </div>
+              )}
+
               <div className="flex items-center gap-2 pt-2 border-t border-gray-800/60">
                 <button
                   type="button"
@@ -256,6 +290,14 @@ export default function CreditRepairRoundsSection() {
                   className="inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-[#05101F] hover:bg-gray-800 text-gray-300 border border-gray-800 rounded-xl text-[11px] font-bold transition-colors"
                 >
                   <History size={13} /> Historial
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMonitoringCase(c)}
+                  title="Estado de cuenta de monitoreo"
+                  className="inline-flex items-center justify-center p-2 bg-[#05101F] hover:bg-gray-800 text-gray-300 border border-gray-800 rounded-xl transition-colors"
+                >
+                  <ShieldAlert size={13} />
                 </button>
               </div>
             </div>
@@ -280,6 +322,128 @@ export default function CreditRepairRoundsSection() {
       <AnimatePresence>
         {historyCase && <RoundHistoryModal caseItem={historyCase} onClose={() => setHistoryCase(null)} />}
       </AnimatePresence>
+
+      <AnimatePresence>
+        {monitoringCase && (
+          <MonitoringStatusModal
+            caseItem={monitoringCase}
+            onClose={() => setMonitoringCase(null)}
+            onUpdated={() => { setMonitoringCase(null); load(); }}
+          />
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+// ==================================================
+// Estado de cuenta de monitoreo — funciona para casos admitidos (vía
+// /api/admin/cases, mismo campo que ya usa Torre de Control) y para el
+// roster directo (vía /api/credit-repair/roster, construido para esto
+// específicamente — antes esos clientes no tenían forma de marcarlo).
+// ==================================================
+
+function MonitoringStatusModal({ caseItem, onClose, onUpdated }: { caseItem: UnifiedCase; onClose: () => void; onUpdated: () => void }) {
+  const { user } = useAuth();
+  const [status, setStatus] = useState(caseItem.monitoringStatus || "unknown");
+  const [saving, setSaving] = useState(false);
+  const [notifying, setNotifying] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+
+  const patch = async (body: Record<string, unknown>) => {
+    if (!user) return;
+    const token = await user.getIdToken();
+    if (caseItem.kind === "roster") {
+      const res = await fetch("/api/credit-repair/roster", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ id: caseItem.rosterClientId, ...body })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "No se pudo actualizar.");
+    } else {
+      const res = await fetch("/api/admin/cases", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ brokerId: caseItem.brokerId, clientId: caseItem.clientId, ...body })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "No se pudo actualizar.");
+    }
+  };
+
+  const handleSave = async (value: string) => {
+    setSaving(true);
+    setError("");
+    try {
+      await patch({ monitoringStatus: value || null });
+      setStatus(value);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Error desconocido");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleNotify = async () => {
+    setNotifying(true);
+    setError("");
+    setMessage("");
+    try {
+      await patch({ monitoringStatus: "inactive", notifyMonitoringInactive: true });
+      setMessage("Correo y notificación enviados.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Error desconocido");
+    } finally {
+      setNotifying(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+      <motion.div
+        initial={{ opacity: 0, scale: 0.95 }}
+        animate={{ opacity: 1, scale: 1 }}
+        exit={{ opacity: 0, scale: 0.95 }}
+        className="bg-[#0A182D] border border-gray-800 rounded-2xl max-w-sm w-full p-6 space-y-4"
+      >
+        <div className="flex items-center justify-between">
+          <h3 className="text-base font-bold text-white">Cuenta de Monitoreo</h3>
+          <button
+            onClick={() => { onUpdated(); onClose(); }}
+            className="p-1.5 hover:bg-gray-800 rounded-lg"
+          >
+            <X size={16} className="text-gray-400" />
+          </button>
+        </div>
+        <p className="text-[11px] text-gray-500">{caseItem.name}{caseItem.existingPlatform ? ` · ${caseItem.existingPlatform}` : ""}</p>
+
+        <select
+          value={status}
+          onChange={(e) => handleSave(e.target.value)}
+          disabled={saving}
+          className="w-full bg-[#05101F] border border-gray-800 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none focus:border-rose-500/50 disabled:opacity-50"
+        >
+          <option value="unknown">Sin verificar</option>
+          <option value="active">Cuenta Activa</option>
+          <option value="inactive">Cuenta Inactiva / Sin Pagar</option>
+        </select>
+
+        {status === "inactive" && (
+          <button
+            type="button"
+            onClick={handleNotify}
+            disabled={notifying}
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/30 rounded-xl text-xs font-bold transition-colors disabled:opacity-50"
+          >
+            <Mail size={14} /> {notifying ? "Enviando..." : "Notificar cuenta inactiva"}
+          </button>
+        )}
+
+        {message && <p className="text-[11px] text-emerald-400">{message}</p>}
+        {error && <p className="text-[11px] text-red-400">{error}</p>}
+      </motion.div>
     </div>
   );
 }
@@ -394,12 +558,15 @@ function RoundComposerModal({ caseItem, onClose, onSent }: { caseItem: UnifiedCa
   const [collections, setCollections] = useState<DerogatoryRow[]>([]);
   const [collectionsClean, setCollectionsClean] = useState(true);
   const [otherDamage, setOtherDamage] = useState("");
+  const [identityIssues, setIdentityIssues] = useState("");
 
   const [diagnosisNarrative, setDiagnosisNarrative] = useState("");
   const [clientInstructions, setClientInstructions] = useState("");
   const [legalStrategy, setLegalStrategy] = useState("");
 
   const [attachments, setAttachments] = useState<File[]>([]);
+  const [contextNote, setContextNote] = useState("");
+  const [extracting, setExtracting] = useState(false);
   const [drafting, setDrafting] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
@@ -409,8 +576,78 @@ function RoundComposerModal({ caseItem, onClose, onSent }: { caseItem: UnifiedCa
     chargeOffs: chargeOffs.map((c) => ({ issuer: c.issuer, balance: Number(c.balance) || 0, status: c.status })),
     collections: collections.map((c) => ({ issuer: c.issuer, balance: Number(c.balance) || 0, status: c.status })),
     collectionsClean,
-    other: otherDamage.trim() || undefined
+    other: otherDamage.trim() || undefined,
+    identityIssues: identityIssues.split(",").map((s) => s.trim()).filter(Boolean)
   });
+
+  // Reemplaza el paso manual de tipear cada puntaje/cuenta — Fernando ya hace
+  // exactamente esto en Gemini (sube el/los PDF de CRC + una línea de
+  // contexto), esto solo mueve ese mismo flujo adentro del Hub.
+  const handleExtract = async () => {
+    if (!user || attachments.length === 0) return;
+    setExtracting(true);
+    setError("");
+    try {
+      const images: { mimeType: string; data: string }[] = [];
+      for (const file of attachments) {
+        if (images.length >= MAX_EXTRACTION_IMAGES) break;
+        if (file.type === "application/pdf") {
+          const { doc } = await readPdfFile(file);
+          const blobs = await pdfPagesToImages(doc, MAX_EXTRACTION_IMAGES - images.length);
+          for (const blob of blobs) images.push({ mimeType: "image/jpeg", data: await blobToBase64(blob) });
+        } else {
+          const blob = await compressImageFile(file);
+          images.push({ mimeType: "image/jpeg", data: await blobToBase64(blob) });
+        }
+      }
+
+      const contextText = `Cliente: ${caseItem.name}.${caseItem.brokerName ? ` Broker: ${caseItem.brokerName}.` : ""} Ronda ${nextRound}${
+        isFinalRound ? " (final/de cierre)" : ""
+      }.${contextNote.trim() ? ` ${contextNote.trim()}` : ""}`;
+
+      const token = await user.getIdToken();
+      const res = await fetch("/api/credit-repair/round-reports/extract", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ images, contextText })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "No se pudo extraer el diagnóstico.");
+
+      const ext = data.extraction;
+      setScores({
+        equifax: { value: String(ext.scores?.equifax?.value ?? ""), delta: String(ext.scores?.equifax?.delta ?? "") },
+        transunion: { value: String(ext.scores?.transunion?.value ?? ""), delta: String(ext.scores?.transunion?.delta ?? "") },
+        experian: { value: String(ext.scores?.experian?.value ?? ""), delta: String(ext.scores?.experian?.delta ?? "") }
+      });
+      setScoreBracketLabel(ext.scoreBracketLabel || "");
+      setDeletions(String(ext.factorUpdates?.deletions ?? 0));
+      setAdditions(String(ext.factorUpdates?.additions ?? 0));
+      setItemsRemoved(Array.isArray(ext.factorUpdates?.itemsRemoved) ? ext.factorUpdates.itemsRemoved.join(", ") : "");
+      setUtilization(
+        (ext.diagnosis?.utilization || []).map((u: { issuer: string; pct: number; balance: number; limit: number }) => ({
+          issuer: u.issuer, pct: String(u.pct), balance: String(u.balance), limit: String(u.limit)
+        }))
+      );
+      setChargeOffs(
+        (ext.diagnosis?.chargeOffs || []).map((c: { issuer: string; balance: number; status: string }) => ({
+          issuer: c.issuer, balance: String(c.balance), status: c.status
+        }))
+      );
+      setCollections(
+        (ext.diagnosis?.collections || []).map((c: { issuer: string; balance: number; status: string }) => ({
+          issuer: c.issuer, balance: String(c.balance), status: c.status
+        }))
+      );
+      setCollectionsClean(Boolean(ext.diagnosis?.collectionsClean));
+      setOtherDamage(ext.diagnosis?.other || "");
+      setIdentityIssues(Array.isArray(ext.diagnosis?.identityIssues) ? ext.diagnosis.identityIssues.join(", ") : "");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Error desconocido");
+    } finally {
+      setExtracting(false);
+    }
+  };
 
   const buildScoresPayload = () => ({
     equifax: { value: Number(scores.equifax.value) || 0, delta: Number(scores.equifax.delta) || 0 },
@@ -513,6 +750,33 @@ function RoundComposerModal({ caseItem, onClose, onSent }: { caseItem: UnifiedCa
 
         {error && <div className="p-3 bg-red-500/10 border border-red-500/30 rounded-xl text-xs text-red-300">{error}</div>}
 
+        <div className="bg-cyan-500/5 border border-cyan-500/20 rounded-xl p-4 space-y-3">
+          <p className="text-[10px] uppercase font-bold text-cyan-400">Paso 1 — Extraer de los PDFs (opcional, recomendado)</p>
+          <label className="flex items-center gap-2 px-4 py-3 bg-[#05101F] border border-dashed border-gray-700 hover:border-cyan-500/40 rounded-xl cursor-pointer text-xs text-gray-400">
+            <Paperclip size={14} />
+            {attachments.length > 0 ? `${attachments.length} archivo(s) seleccionado(s)` : "Sube el/los PDF o imágenes del reporte de esta ronda"}
+            <input type="file" multiple accept="image/jpeg,image/png,image/webp,application/pdf" className="hidden" onChange={(e) => setAttachments(Array.from(e.target.files || []))} />
+          </label>
+          <input
+            value={contextNote}
+            onChange={(e) => setContextNote(e.target.value)}
+            placeholder='Nota rápida opcional (ej. "la ronda anterior fue la 4, ahora vamos a la 5")'
+            className="w-full bg-[#05101F] border border-gray-800 rounded-lg px-3 py-2 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-cyan-500/50"
+          />
+          <button
+            type="button"
+            onClick={handleExtract}
+            disabled={extracting || attachments.length === 0}
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-400 border border-cyan-500/30 rounded-xl text-xs font-bold transition-colors disabled:opacity-50"
+          >
+            {extracting ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />}
+            {extracting ? "Leyendo documentos..." : "Extraer con IA"}
+          </button>
+          <p className="text-[10px] text-gray-500">
+            Estos mismos archivos se adjuntan al correo final — no hace falta subirlos dos veces. Lo que la IA extraiga queda editable abajo antes de enviar.
+          </p>
+        </div>
+
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
             <label className="block text-[10px] uppercase font-bold text-gray-400 mb-1">Fecha de corte</label>
@@ -583,6 +847,13 @@ function RoundComposerModal({ caseItem, onClose, onSent }: { caseItem: UnifiedCa
 
         <textarea value={otherDamage} onChange={(e) => setOtherDamage(e.target.value)} placeholder="Otro daño relevante (ej. morosidad histórica) — opcional" rows={2} className="w-full bg-[#05101F] border border-gray-800 rounded-xl px-3 py-2.5 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-rose-500/50" />
 
+        <input
+          value={identityIssues}
+          onChange={(e) => setIdentityIssues(e.target.value)}
+          placeholder="Datos personales desactualizados (nombre, fecha de nacimiento, dirección, empleador) — separados por coma, opcional"
+          className="w-full bg-[#05101F] border border-gray-800 rounded-xl px-3 py-2.5 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-rose-500/50"
+        />
+
         <button
           type="button"
           onClick={handleDraft}
@@ -599,13 +870,11 @@ function RoundComposerModal({ caseItem, onClose, onSent }: { caseItem: UnifiedCa
           <NarrativeField label={isFinalRound ? "Plan de Mantenimiento" : `Nuestra Jugada Legal (Ronda ${nextRound + 1})`} value={legalStrategy} onChange={setLegalStrategy} />
         </div>
 
-        <div>
-          <label className="flex items-center gap-2 px-4 py-3 bg-[#05101F] border border-dashed border-gray-700 hover:border-rose-500/40 rounded-xl cursor-pointer text-xs text-gray-400">
-            <Paperclip size={14} />
-            {attachments.length > 0 ? `${attachments.length} adjunto(s) seleccionado(s)` : "Adjuntar reportes (imagen de puntajes, PDF)"}
-            <input type="file" multiple accept="image/jpeg,image/png,image/webp,application/pdf" className="hidden" onChange={(e) => setAttachments(Array.from(e.target.files || []))} />
-          </label>
-        </div>
+        {attachments.length > 0 && (
+          <p className="text-[11px] text-gray-500 flex items-center gap-1.5">
+            <Paperclip size={12} /> {attachments.length} adjunto(s) del Paso 1 se enviarán con este correo.
+          </p>
+        )}
 
         <button
           type="button"

@@ -78,6 +78,14 @@ export async function GET(request: Request) {
       const clientRef = latest.ref.parent.parent;
       if (!clientRef) continue;
 
+      // Si el caso ya tiene al menos una ronda compuesta a mano en el Centro
+      // de Rondas (ver lib/services/credit-repair-roster.ts), el staff ahora
+      // decide cuándo crear la siguiente — este cron ya no debe inventar una
+      // ronda "N+1" fantasma sin diagnóstico real detrás. El propio composer
+      // ya crea/liga su propia ronda de fee al enviar.
+      const hasManualRounds = !(await clientRef.collection("rounds").limit(1).get()).empty;
+      if (hasManualRounds) continue;
+
       const clientSnap = await clientRef.get();
       if (!clientSnap.exists) continue;
       const clientData = clientSnap.data() || {};

@@ -603,6 +603,24 @@ export const CHANGELOG: ChangelogEntry[] = [
     title: "Nuevo: Centro de Rondas de Reparación de Crédito",
     description: "Compón y envía el reporte técnico de cada ronda (puntajes, diagnóstico, estrategia legal) directo desde el Hub, con redacción asistida por IA en tu propia voz y adjuntos reales por correo — ya no hace falta Gmail. Funciona también para clientes sin broker o donde el broker es su propio cliente, sin pasar por el Master de Casos. Marca la ronda final y el caso se cierra solo, sin cobrar fee.",
     tabHint: "Centro de Rondas"
+  },
+  {
+    id: 64,
+    date: "2026-12-01",
+    audience: "staff",
+    icon: "Sparkles",
+    title: "Centro de Rondas: sube el PDF y deja que la IA extraiga todo",
+    description: "Ya no hay que tipear puntajes ni cuentas a mano — sube el/los PDF del reporte de esta ronda y la IA extrae los puntajes de los 3 burós, utilización, charge-offs, colecciones y datos personales desactualizados directo del documento. El borrador también incluye ahora recomendaciones reales para colecciones (pay for delete, plan de pago, o verificar si no se reconoce la cuenta), los números oficiales de los burós para corregir datos personales, y el tipo de carta a generar en Credit Repair Cloud.",
+    tabHint: "Centro de Rondas"
+  },
+  {
+    id: 65,
+    date: "2026-12-01",
+    audience: "staff",
+    icon: "ShieldAlert",
+    title: "Centro de Rondas: estado de monitoreo y aviso de fee pendiente",
+    description: "Cada tarjeta del Centro de Rondas ahora muestra si la cuenta de monitoreo del cliente está inactiva o si el fee anterior sigue sin pagarse, con un botón para marcar el estado y notificar al broker — funciona tanto para casos admitidos como para clientes directos del roster.",
+    tabHint: "Centro de Rondas"
   }
 ];
 
