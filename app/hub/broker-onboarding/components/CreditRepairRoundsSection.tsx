@@ -18,7 +18,9 @@ import {
   Paperclip,
   ExternalLink,
   ShieldAlert,
-  AlertTriangle
+  AlertTriangle,
+  ChevronDown,
+  ChevronUp
 } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
 import { readPdfFile, pdfPagesToImages, compressImageFile, blobToBase64 } from "./credit-report/pdf-reader";
@@ -566,7 +568,10 @@ function RoundComposerModal({ caseItem, onClose, onSent }: { caseItem: UnifiedCa
 
   const [attachments, setAttachments] = useState<File[]>([]);
   const [contextNote, setContextNote] = useState("");
-  const [extracting, setExtracting] = useState(false);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [analysisStage, setAnalysisStage] = useState<"idle" | "extracting" | "drafting">("idle");
+  const [hasAnalyzed, setHasAnalyzed] = useState(false);
+  const [showManualDetails, setShowManualDetails] = useState(false);
   const [drafting, setDrafting] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
@@ -580,12 +585,15 @@ function RoundComposerModal({ caseItem, onClose, onSent }: { caseItem: UnifiedCa
     identityIssues: identityIssues.split(",").map((s) => s.trim()).filter(Boolean)
   });
 
-  // Reemplaza el paso manual de tipear cada puntaje/cuenta — Fernando ya hace
-  // exactamente esto en Gemini (sube el/los PDF de CRC + una línea de
-  // contexto), esto solo mueve ese mismo flujo adentro del Hub.
-  const handleExtract = async () => {
+  // Flujo principal: un solo clic hace lo que Fernando ya hacía a mano en
+  // Gemini — sube el/los PDF, la IA lee el reporte, calcula puntajes/cuentas
+  // y redacta el correo completo. El borrador se arma directo de la
+  // respuesta de extracción (no del estado, que todavía no se habría
+  // actualizado) para encadenar ambos pasos sin esperar un re-render.
+  const handleAnalyze = async () => {
     if (!user || attachments.length === 0) return;
-    setExtracting(true);
+    setAnalyzing(true);
+    setAnalysisStage("extracting");
     setError("");
     try {
       const images: { mimeType: string; data: string }[] = [];
@@ -606,46 +614,87 @@ function RoundComposerModal({ caseItem, onClose, onSent }: { caseItem: UnifiedCa
       }.${contextNote.trim() ? ` ${contextNote.trim()}` : ""}`;
 
       const token = await user.getIdToken();
-      const res = await fetch("/api/credit-repair/round-reports/extract", {
+      const extractRes = await fetch("/api/credit-repair/round-reports/extract", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ images, contextText })
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "No se pudo extraer el diagnóstico.");
+      const extractData = await extractRes.json();
+      if (!extractRes.ok) throw new Error(extractData.error || "No se pudo extraer el diagnóstico.");
+      const ext = extractData.extraction;
 
-      const ext = data.extraction;
+      const scoresPayload = {
+        equifax: { value: Number(ext.scores?.equifax?.value) || 0, delta: Number(ext.scores?.equifax?.delta) || 0 },
+        transunion: { value: Number(ext.scores?.transunion?.value) || 0, delta: Number(ext.scores?.transunion?.delta) || 0 },
+        experian: { value: Number(ext.scores?.experian?.value) || 0, delta: Number(ext.scores?.experian?.delta) || 0 }
+      };
+      const factorUpdatesPayload = {
+        deletions: Number(ext.factorUpdates?.deletions) || 0,
+        additions: Number(ext.factorUpdates?.additions) || 0,
+        itemsRemoved: Array.isArray(ext.factorUpdates?.itemsRemoved) ? ext.factorUpdates.itemsRemoved : []
+      };
+      const diagnosisPayload = {
+        utilization: (ext.diagnosis?.utilization || []).map((u: { issuer: string; pct: number; balance: number; limit: number }) => ({
+          issuer: u.issuer, pct: Number(u.pct) || 0, balance: Number(u.balance) || 0, limit: Number(u.limit) || 0
+        })),
+        chargeOffs: (ext.diagnosis?.chargeOffs || []).map((c: { issuer: string; balance: number; status: string }) => ({
+          issuer: c.issuer, balance: Number(c.balance) || 0, status: c.status
+        })),
+        collections: (ext.diagnosis?.collections || []).map((c: { issuer: string; balance: number; status: string }) => ({
+          issuer: c.issuer, balance: Number(c.balance) || 0, status: c.status
+        })),
+        collectionsClean: Boolean(ext.diagnosis?.collectionsClean),
+        other: ext.diagnosis?.other || undefined,
+        identityIssues: Array.isArray(ext.diagnosis?.identityIssues) ? ext.diagnosis.identityIssues : []
+      };
+
+      // Refleja lo extraído en los campos manuales (colapsados por defecto,
+      // ahí quedan por si hay que corregir algo) — el redactado de abajo ya
+      // usa estos mismos valores directo de la respuesta, no de este estado.
       setScores({
         equifax: { value: String(ext.scores?.equifax?.value ?? ""), delta: String(ext.scores?.equifax?.delta ?? "") },
         transunion: { value: String(ext.scores?.transunion?.value ?? ""), delta: String(ext.scores?.transunion?.delta ?? "") },
         experian: { value: String(ext.scores?.experian?.value ?? ""), delta: String(ext.scores?.experian?.delta ?? "") }
       });
       setScoreBracketLabel(ext.scoreBracketLabel || "");
-      setDeletions(String(ext.factorUpdates?.deletions ?? 0));
-      setAdditions(String(ext.factorUpdates?.additions ?? 0));
-      setItemsRemoved(Array.isArray(ext.factorUpdates?.itemsRemoved) ? ext.factorUpdates.itemsRemoved.join(", ") : "");
-      setUtilization(
-        (ext.diagnosis?.utilization || []).map((u: { issuer: string; pct: number; balance: number; limit: number }) => ({
-          issuer: u.issuer, pct: String(u.pct), balance: String(u.balance), limit: String(u.limit)
-        }))
-      );
-      setChargeOffs(
-        (ext.diagnosis?.chargeOffs || []).map((c: { issuer: string; balance: number; status: string }) => ({
-          issuer: c.issuer, balance: String(c.balance), status: c.status
-        }))
-      );
-      setCollections(
-        (ext.diagnosis?.collections || []).map((c: { issuer: string; balance: number; status: string }) => ({
-          issuer: c.issuer, balance: String(c.balance), status: c.status
-        }))
-      );
-      setCollectionsClean(Boolean(ext.diagnosis?.collectionsClean));
-      setOtherDamage(ext.diagnosis?.other || "");
-      setIdentityIssues(Array.isArray(ext.diagnosis?.identityIssues) ? ext.diagnosis.identityIssues.join(", ") : "");
+      setDeletions(String(factorUpdatesPayload.deletions));
+      setAdditions(String(factorUpdatesPayload.additions));
+      setItemsRemoved(factorUpdatesPayload.itemsRemoved.join(", "));
+      setUtilization(diagnosisPayload.utilization.map((u: { issuer: string; pct: number; balance: number; limit: number }) => ({ issuer: u.issuer, pct: String(u.pct), balance: String(u.balance), limit: String(u.limit) })));
+      setChargeOffs(diagnosisPayload.chargeOffs.map((c: { issuer: string; balance: number; status: string }) => ({ issuer: c.issuer, balance: String(c.balance), status: c.status })));
+      setCollections(diagnosisPayload.collections.map((c: { issuer: string; balance: number; status: string }) => ({ issuer: c.issuer, balance: String(c.balance), status: c.status })));
+      setCollectionsClean(diagnosisPayload.collectionsClean);
+      setOtherDamage(diagnosisPayload.other || "");
+      setIdentityIssues(diagnosisPayload.identityIssues.join(", "));
+
+      setAnalysisStage("drafting");
+      const draftRes = await fetch("/api/credit-repair/round-reports/draft", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          clientName: caseItem.name,
+          recipientName: recipientFirstName,
+          recipientType,
+          roundNumber: nextRound,
+          isFinalRound,
+          cutoffDate,
+          scores: scoresPayload,
+          scoreBracketLabel: ext.scoreBracketLabel || "",
+          factorUpdates: factorUpdatesPayload,
+          diagnosis: diagnosisPayload
+        })
+      });
+      const draftData = await draftRes.json();
+      if (!draftRes.ok) throw new Error(draftData.error || "No se pudo generar el borrador.");
+      setDiagnosisNarrative(draftData.draft.diagnosisNarrative || "");
+      setClientInstructions(draftData.draft.clientInstructions || "");
+      setLegalStrategy(draftData.draft.legalStrategy || "");
+      setHasAnalyzed(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Error desconocido");
     } finally {
-      setExtracting(false);
+      setAnalyzing(false);
+      setAnalysisStage("idle");
     }
   };
 
@@ -682,6 +731,7 @@ function RoundComposerModal({ caseItem, onClose, onSent }: { caseItem: UnifiedCa
       setDiagnosisNarrative(data.draft.diagnosisNarrative || "");
       setClientInstructions(data.draft.clientInstructions || "");
       setLegalStrategy(data.draft.legalStrategy || "");
+      setHasAnalyzed(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Error desconocido");
     } finally {
@@ -750,33 +800,6 @@ function RoundComposerModal({ caseItem, onClose, onSent }: { caseItem: UnifiedCa
 
         {error && <div className="p-3 bg-red-500/10 border border-red-500/30 rounded-xl text-xs text-red-300">{error}</div>}
 
-        <div className="bg-cyan-500/5 border border-cyan-500/20 rounded-xl p-4 space-y-3">
-          <p className="text-[10px] uppercase font-bold text-cyan-400">Paso 1 — Extraer de los PDFs (opcional, recomendado)</p>
-          <label className="flex items-center gap-2 px-4 py-3 bg-[#05101F] border border-dashed border-gray-700 hover:border-cyan-500/40 rounded-xl cursor-pointer text-xs text-gray-400">
-            <Paperclip size={14} />
-            {attachments.length > 0 ? `${attachments.length} archivo(s) seleccionado(s)` : "Sube el/los PDF o imágenes del reporte de esta ronda"}
-            <input type="file" multiple accept="image/jpeg,image/png,image/webp,application/pdf" className="hidden" onChange={(e) => setAttachments(Array.from(e.target.files || []))} />
-          </label>
-          <input
-            value={contextNote}
-            onChange={(e) => setContextNote(e.target.value)}
-            placeholder='Nota rápida opcional (ej. "la ronda anterior fue la 4, ahora vamos a la 5")'
-            className="w-full bg-[#05101F] border border-gray-800 rounded-lg px-3 py-2 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-cyan-500/50"
-          />
-          <button
-            type="button"
-            onClick={handleExtract}
-            disabled={extracting || attachments.length === 0}
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-400 border border-cyan-500/30 rounded-xl text-xs font-bold transition-colors disabled:opacity-50"
-          >
-            {extracting ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />}
-            {extracting ? "Leyendo documentos..." : "Extraer con IA"}
-          </button>
-          <p className="text-[10px] text-gray-500">
-            Estos mismos archivos se adjuntan al correo final — no hace falta subirlos dos veces. Lo que la IA extraiga queda editable abajo antes de enviar.
-          </p>
-        </div>
-
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
             <label className="block text-[10px] uppercase font-bold text-gray-400 mb-1">Fecha de corte</label>
@@ -801,73 +824,124 @@ function RoundComposerModal({ caseItem, onClose, onSent }: { caseItem: UnifiedCa
           <input value={recipientEmail} onChange={(e) => setRecipientEmail(e.target.value)} placeholder="Correo del destinatario" type="email" className="w-full bg-[#05101F] border border-gray-800 rounded-lg px-3 py-2 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-rose-500/50" />
         </div>
 
-        <div className="bg-[#05101F] border border-gray-800 rounded-xl p-4 space-y-3">
-          <p className="text-[10px] uppercase font-bold text-gray-500">Puntajes de esta ronda</p>
-          <div className="grid grid-cols-3 gap-3">
-            {(["equifax", "transunion", "experian"] as const).map((bureau) => (
-              <div key={bureau} className="space-y-1.5">
-                <p className="text-[10px] text-gray-400 uppercase font-bold">{bureau}</p>
-                <input
-                  type="number"
-                  placeholder="Puntaje"
-                  value={scores[bureau].value}
-                  onChange={(e) => setScores((s) => ({ ...s, [bureau]: { ...s[bureau], value: e.target.value } }))}
-                  className="w-full bg-[#0A182D] border border-gray-800 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none focus:border-rose-500/50"
-                />
-                <input
-                  type="number"
-                  placeholder="+/- pts"
-                  value={scores[bureau].delta}
-                  onChange={(e) => setScores((s) => ({ ...s, [bureau]: { ...s[bureau], delta: e.target.value } }))}
-                  className="w-full bg-[#0A182D] border border-gray-800 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none focus:border-rose-500/50"
-                />
+        <div className="bg-cyan-500/5 border border-cyan-500/20 rounded-xl p-4 space-y-3">
+          <p className="text-[10px] uppercase font-bold text-cyan-400">Sube el reporte y deja que la IA redacte el correo</p>
+          <label className="flex items-center gap-2 px-4 py-3 bg-[#05101F] border border-dashed border-gray-700 hover:border-cyan-500/40 rounded-xl cursor-pointer text-xs text-gray-400">
+            <Paperclip size={14} />
+            {attachments.length > 0 ? `${attachments.length} archivo(s) seleccionado(s)` : "Arrastra o selecciona el/los PDF o imágenes del reporte de esta ronda"}
+            <input
+              type="file"
+              multiple
+              accept="image/jpeg,image/png,image/webp,application/pdf"
+              className="hidden"
+              onChange={(e) => { setAttachments(Array.from(e.target.files || [])); setHasAnalyzed(false); }}
+            />
+          </label>
+          <input
+            value={contextNote}
+            onChange={(e) => setContextNote(e.target.value)}
+            placeholder='Nota rápida opcional (ej. "la ronda anterior fue la 4, ahora vamos a la 5")'
+            className="w-full bg-[#05101F] border border-gray-800 rounded-lg px-3 py-2 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-cyan-500/50"
+          />
+          <button
+            type="button"
+            onClick={handleAnalyze}
+            disabled={analyzing || attachments.length === 0}
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 bg-cyan-500 hover:bg-cyan-400 disabled:bg-gray-700 disabled:text-gray-500 text-black font-extrabold rounded-xl text-xs transition-colors"
+          >
+            {analyzing ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />}
+            {analyzing
+              ? (analysisStage === "extracting" ? "Leyendo documentos..." : "Redactando en tu voz...")
+              : (hasAnalyzed ? "Volver a Analizar y Redactar" : "Analizar y Redactar con IA")}
+          </button>
+          <p className="text-[10px] text-gray-500">
+            Estos mismos archivos se adjuntan al correo final — no hace falta subirlos dos veces. La IA lee el reporte, calcula los puntajes/cuentas y redacta las 3 secciones del correo abajo, listas para revisar y enviar.
+          </p>
+        </div>
+
+        {hasAnalyzed && (
+          <div className="space-y-3">
+            <NarrativeField label="Diagnóstico Estratégico y Daño Activo" value={diagnosisNarrative} onChange={setDiagnosisNarrative} />
+            <NarrativeField label="Tu Jugada Operativa (instrucciones al cliente)" value={clientInstructions} onChange={setClientInstructions} />
+            <NarrativeField label={isFinalRound ? "Plan de Mantenimiento" : `Nuestra Jugada Legal (Ronda ${nextRound + 1})`} value={legalStrategy} onChange={setLegalStrategy} />
+          </div>
+        )}
+
+        <div className="border border-gray-800 rounded-xl overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowManualDetails((v) => !v)}
+            className="w-full flex items-center justify-between px-4 py-3 bg-[#05101F] text-xs font-bold text-gray-300 hover:text-white transition-colors"
+          >
+            <span>Ver/editar datos extraídos (puntajes, cuentas y otros)</span>
+            {showManualDetails ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+          </button>
+          {showManualDetails && (
+            <div className="p-4 space-y-3 border-t border-gray-800">
+              <div className="bg-[#05101F] border border-gray-800 rounded-xl p-4 space-y-3">
+                <p className="text-[10px] uppercase font-bold text-gray-500">Puntajes de esta ronda</p>
+                <div className="grid grid-cols-3 gap-3">
+                  {(["equifax", "transunion", "experian"] as const).map((bureau) => (
+                    <div key={bureau} className="space-y-1.5">
+                      <p className="text-[10px] text-gray-400 uppercase font-bold">{bureau}</p>
+                      <input
+                        type="number"
+                        placeholder="Puntaje"
+                        value={scores[bureau].value}
+                        onChange={(e) => setScores((s) => ({ ...s, [bureau]: { ...s[bureau], value: e.target.value } }))}
+                        className="w-full bg-[#0A182D] border border-gray-800 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none focus:border-rose-500/50"
+                      />
+                      <input
+                        type="number"
+                        placeholder="+/- pts"
+                        value={scores[bureau].delta}
+                        onChange={(e) => setScores((s) => ({ ...s, [bureau]: { ...s[bureau], delta: e.target.value } }))}
+                        className="w-full bg-[#0A182D] border border-gray-800 rounded-lg px-2 py-1.5 text-xs text-white focus:outline-none focus:border-rose-500/50"
+                      />
+                    </div>
+                  ))}
+                </div>
+                <input value={scoreBracketLabel} onChange={(e) => setScoreBracketLabel(e.target.value)} placeholder='Franja general (ej. "Fair", "Bad", "Good/Very Good")' className="w-full bg-[#0A182D] border border-gray-800 rounded-lg px-3 py-2 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-rose-500/50" />
               </div>
-            ))}
-          </div>
-          <input value={scoreBracketLabel} onChange={(e) => setScoreBracketLabel(e.target.value)} placeholder='Franja general (ej. "Fair", "Bad", "Good/Very Good")' className="w-full bg-[#0A182D] border border-gray-800 rounded-lg px-3 py-2 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-rose-500/50" />
-        </div>
 
-        <div className="bg-[#05101F] border border-gray-800 rounded-xl p-4 space-y-3">
-          <p className="text-[10px] uppercase font-bold text-gray-500">Actualización de esta ronda</p>
-          <div className="grid grid-cols-2 gap-3">
-            <input type="number" placeholder="Eliminaciones" value={deletions} onChange={(e) => setDeletions(e.target.value)} className="w-full bg-[#0A182D] border border-gray-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-rose-500/50" />
-            <input type="number" placeholder="Adiciones nuevas" value={additions} onChange={(e) => setAdditions(e.target.value)} className="w-full bg-[#0A182D] border border-gray-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-rose-500/50" />
-          </div>
-          <input value={itemsRemoved} onChange={(e) => setItemsRemoved(e.target.value)} placeholder="Elementos eliminados, separados por coma" className="w-full bg-[#0A182D] border border-gray-800 rounded-lg px-3 py-2 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-rose-500/50" />
-        </div>
+              <div className="bg-[#05101F] border border-gray-800 rounded-xl p-4 space-y-3">
+                <p className="text-[10px] uppercase font-bold text-gray-500">Actualización de esta ronda</p>
+                <div className="grid grid-cols-2 gap-3">
+                  <input type="number" placeholder="Eliminaciones" value={deletions} onChange={(e) => setDeletions(e.target.value)} className="w-full bg-[#0A182D] border border-gray-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-rose-500/50" />
+                  <input type="number" placeholder="Adiciones nuevas" value={additions} onChange={(e) => setAdditions(e.target.value)} className="w-full bg-[#0A182D] border border-gray-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-rose-500/50" />
+                </div>
+                <input value={itemsRemoved} onChange={(e) => setItemsRemoved(e.target.value)} placeholder="Elementos eliminados, separados por coma" className="w-full bg-[#0A182D] border border-gray-800 rounded-lg px-3 py-2 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-rose-500/50" />
+              </div>
 
-        <DiagnosisRowsEditor title="Utilización" rows={utilization} setRows={setUtilization} fields={["issuer", "pct", "balance", "limit"]} />
-        <DiagnosisRowsEditor title="Charge-Offs" rows={chargeOffs} setRows={setChargeOffs} fields={["issuer", "balance", "status"]} />
-        <DiagnosisRowsEditor title="Colecciones" rows={collections} setRows={setCollections} fields={["issuer", "balance", "status"]} />
+              <DiagnosisRowsEditor title="Utilización" rows={utilization} setRows={setUtilization} fields={["issuer", "pct", "balance", "limit"]} />
+              <DiagnosisRowsEditor title="Charge-Offs" rows={chargeOffs} setRows={setChargeOffs} fields={["issuer", "balance", "status"]} />
+              <DiagnosisRowsEditor title="Colecciones" rows={collections} setRows={setCollections} fields={["issuer", "balance", "status"]} />
 
-        <label className="flex items-center gap-2 text-xs text-gray-300">
-          <input type="checkbox" checked={collectionsClean} onChange={(e) => setCollectionsClean(e.target.checked)} className="accent-rose-500" />
-          Sin colecciones activas (clean slate)
-        </label>
+              <label className="flex items-center gap-2 text-xs text-gray-300">
+                <input type="checkbox" checked={collectionsClean} onChange={(e) => setCollectionsClean(e.target.checked)} className="accent-rose-500" />
+                Sin colecciones activas (clean slate)
+              </label>
 
-        <textarea value={otherDamage} onChange={(e) => setOtherDamage(e.target.value)} placeholder="Otro daño relevante (ej. morosidad histórica) — opcional" rows={2} className="w-full bg-[#05101F] border border-gray-800 rounded-xl px-3 py-2.5 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-rose-500/50" />
+              <textarea value={otherDamage} onChange={(e) => setOtherDamage(e.target.value)} placeholder="Otro daño relevante (ej. morosidad histórica) — opcional" rows={2} className="w-full bg-[#05101F] border border-gray-800 rounded-xl px-3 py-2.5 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-rose-500/50" />
 
-        <input
-          value={identityIssues}
-          onChange={(e) => setIdentityIssues(e.target.value)}
-          placeholder="Datos personales desactualizados (nombre, fecha de nacimiento, dirección, empleador) — separados por coma, opcional"
-          className="w-full bg-[#05101F] border border-gray-800 rounded-xl px-3 py-2.5 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-rose-500/50"
-        />
+              <input
+                value={identityIssues}
+                onChange={(e) => setIdentityIssues(e.target.value)}
+                placeholder="Datos personales desactualizados (nombre, fecha de nacimiento, dirección, empleador) — separados por coma, opcional"
+                className="w-full bg-[#05101F] border border-gray-800 rounded-xl px-3 py-2.5 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-rose-500/50"
+              />
 
-        <button
-          type="button"
-          onClick={handleDraft}
-          disabled={drafting}
-          className="w-full inline-flex items-center justify-center gap-2 px-4 py-3 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-400 border border-cyan-500/30 rounded-xl text-xs font-bold transition-colors disabled:opacity-50"
-        >
-          {drafting ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />}
-          {drafting ? "Redactando..." : "Generar Borrador con IA"}
-        </button>
-
-        <div className="space-y-3">
-          <NarrativeField label="Diagnóstico Estratégico y Daño Activo" value={diagnosisNarrative} onChange={setDiagnosisNarrative} />
-          <NarrativeField label="Tu Jugada Operativa (instrucciones al cliente)" value={clientInstructions} onChange={setClientInstructions} />
-          <NarrativeField label={isFinalRound ? "Plan de Mantenimiento" : `Nuestra Jugada Legal (Ronda ${nextRound + 1})`} value={legalStrategy} onChange={setLegalStrategy} />
+              <button
+                type="button"
+                onClick={handleDraft}
+                disabled={drafting}
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-400 border border-cyan-500/30 rounded-xl text-xs font-bold transition-colors disabled:opacity-50"
+              >
+                {drafting ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />}
+                {drafting ? "Redactando..." : "Regenerar borrador con estos datos"}
+              </button>
+            </div>
+          )}
         </div>
 
         {attachments.length > 0 && (
