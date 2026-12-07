@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { verifyAuthToken, adminDb } from "@/lib/firebase-admin";
 import { resolveUserRole, hasPermission } from "@/lib/roles";
 import { checkRateLimit } from "@/lib/services/rate-limit-service";
-import { generateGeminiJson } from "@/lib/ai/gemini";
+import { generateGeminiJson, GEMINI_MODEL_CHAIN } from "@/lib/ai/gemini";
 import {
   buildRoundReportSystemInstruction,
   buildRoundReportUserContent,
@@ -64,7 +64,7 @@ export async function POST(request: Request) {
 
     const systemInstruction = buildRoundReportSystemInstruction();
     const userContent = buildRoundReportUserContent(input);
-    const draft = await generateGeminiJson(systemInstruction, userContent, [], { maxOutputTokens: 4096 });
+    const draft = await generateGeminiJson(systemInstruction, userContent, [], { models: GEMINI_MODEL_CHAIN, maxOutputTokens: 4096 });
 
     if (!isValidDraft(draft)) {
       console.error("Centro de Rondas: borrador con forma inesperada", draft);
@@ -79,7 +79,7 @@ export async function POST(request: Request) {
     try {
       const verificationSystem = buildRoundReportVerificationSystemInstruction();
       const verificationContent = buildRoundReportVerificationUserContent(JSON.stringify(input), JSON.stringify(draft));
-      const verified = await generateGeminiJson(verificationSystem, verificationContent, [], { maxOutputTokens: 4096 });
+      const verified = await generateGeminiJson(verificationSystem, verificationContent, [], { models: GEMINI_MODEL_CHAIN, maxOutputTokens: 4096 });
       if (isValidDraft(verified)) {
         finalDraft = verified;
         const rawCorrections = (verified as { correcciones_aplicadas?: unknown }).correcciones_aplicadas;

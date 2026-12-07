@@ -3,6 +3,17 @@ export interface GeminiMessage {
   parts: { text: string }[];
 }
 
+// Cadena de respaldo de 3 modelos — confirmado en logs de producción el
+// 2026-11-09: gemini-3.6-flash entró en un estado sostenido de 503 "alta
+// demanda" que duró varias horas, y gemini-3.7-flash (el único respaldo por
+// defecto de generateGeminiJson) también cayó en el mismo estado al poco
+// rato — sin un tercer modelo distinto, CADA llamada fallaba sin ningún
+// lugar a dónde recurrir. Cualquier ruta que llame a generateGeminiJson para
+// algo que de verdad importa en producción (no solo el chat de soporte)
+// debe pasar esta cadena explícitamente vía opts.models, no confiar en el
+// default de 2 modelos.
+export const GEMINI_MODEL_CHAIN = ["gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.5-flash-lite"];
+
 export interface GeminiInlineImage {
   mimeType: string;
   data: string; // base64, sin el prefijo data:...;base64,

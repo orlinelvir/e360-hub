@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { verifyAuthToken, adminDb } from "@/lib/firebase-admin";
 import { resolveUserRole } from "@/lib/roles";
-import { generateGeminiJson } from "@/lib/ai/gemini";
+import { generateGeminiJson, GEMINI_MODEL_CHAIN } from "@/lib/ai/gemini";
 import { hasTaxOfficeAccess, getTaxFormTemplates, updateTaxFormTemplate } from "@/lib/services/tax-office-service";
 import { TaxFormField, TaxFormFieldType } from "@/app/hub/broker-onboarding/types";
 
@@ -42,7 +42,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ for
   }
 
   try {
-    const raw = (await generateGeminiJson(SYSTEM_INSTRUCTION, body.description.trim(), [], { maxOutputTokens: 2048 })) as {
+    const raw = (await generateGeminiJson(SYSTEM_INSTRUCTION, body.description.trim(), [], { models: GEMINI_MODEL_CHAIN, maxOutputTokens: 2048 })) as {
       fields?: Array<{ label?: string; type?: string; required?: boolean; options?: string[] }>;
     };
 

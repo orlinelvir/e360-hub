@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { verifyAuthToken, adminDb } from "@/lib/firebase-admin";
 import { resolveUserRole, hasPermission } from "@/lib/roles";
 import { checkRateLimit } from "@/lib/services/rate-limit-service";
-import { generateGeminiJson, GeminiInlineImage } from "@/lib/ai/gemini";
+import { generateGeminiJson, GeminiInlineImage, GEMINI_MODEL_CHAIN } from "@/lib/ai/gemini";
 import { buildRoundExtractionSystemInstruction, buildRoundExtractionUserContent } from "@/lib/ai/round-report-prompt";
 import { maskSensitive, clipToMaxBytes } from "@/lib/ai/credit-report-prompt";
 
@@ -107,7 +107,7 @@ export async function POST(request: Request) {
 
     let data: unknown;
     try {
-      data = await generateGeminiJson(systemInstruction, userContent, images, { maxOutputTokens: 4096, timeoutMs: 55_000 });
+      data = await generateGeminiJson(systemInstruction, userContent, images, { models: GEMINI_MODEL_CHAIN, maxOutputTokens: 4096, timeoutMs: 55_000 });
     } catch (err) {
       if (err instanceof Error && err.message === "rate_limit") {
         return NextResponse.json({ error: "Gemini alcanzó su límite de uso. Inténtalo de nuevo en unos minutos.", code: "rate_limited" }, { status: 429 });

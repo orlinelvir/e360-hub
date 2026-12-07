@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { verifyAuthToken } from "@/lib/firebase-admin";
 import { checkRateLimit } from "@/lib/services/rate-limit-service";
-import { generateGeminiJson, GeminiInlineImage } from "@/lib/ai/gemini";
+import { generateGeminiJson, GeminiInlineImage, GEMINI_MODEL_CHAIN } from "@/lib/ai/gemini";
 import {
   buildCreditReportSystemInstruction,
   buildCreditReportUserContent,
@@ -30,13 +30,9 @@ const IMAGE_BATCH_SIZE = 10; // imágenes por llamada de extracción
 const TEXT_CHUNK_BYTES = 70_000; // tamaño objetivo por fragmento de texto en la fase de extracción
 const EXTRACTION_TIMEOUT_MS = 35_000;
 const SYNTHESIS_TIMEOUT_MS = 40_000;
-// Antes, extractOneChunk/verifyAnalysis llamaban con un solo modelo fijo
-// (gemini-3.6-flash) sin respaldo — confirmado en logs de producción el
-// 2026-11-09: ese modelo entró en un estado sostenido de 503 "alta demanda",
-// y como no había a qué más recurrir, CADA fragmento de CADA reporte grande
-// fallaba, tumbando el análisis completo. Misma cadena de respaldo que ya
-// usa el resto del archivo (ver analyzeReport, llamada directa/síntesis).
-const GEMINI_MODEL_CHAIN = ["gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.5-flash-lite"];
+// GEMINI_MODEL_CHAIN ahora vive en lib/ai/gemini.ts (compartida con las
+// rutas del Centro de Rondas) — ver el comentario ahí para el historial
+// completo del incidente que motivó el 3er modelo de respaldo.
 
 function isValidAnalysis(d: unknown): d is CreditReportAnalysis {
   if (!d || typeof d !== "object") return false;

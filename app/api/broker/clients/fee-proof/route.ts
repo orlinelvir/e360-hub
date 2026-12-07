@@ -1,7 +1,7 @@
 import { NextResponse, after } from "next/server";
 import { verifyAuthToken, adminDb, adminStorage } from "@/lib/firebase-admin";
 import { checkRateLimit } from "@/lib/services/rate-limit-service";
-import { generateGeminiJson } from "@/lib/ai/gemini";
+import { generateGeminiJson, GEMINI_MODEL_CHAIN } from "@/lib/ai/gemini";
 import { findStaffUidsForCluster, notifyMany } from "@/lib/services/notification-service";
 
 // Mismos límites que el comprobante de la Ronda 1 en credit-repair-intake/route.ts.
@@ -54,6 +54,7 @@ Nunca inventes datos que no puedas leer con claridad — usa null/baja confianza
 
   try {
     const result = await generateGeminiJson(systemInstruction, "Verifica este comprobante de pago.", [{ mimeType, data: base64Data }], {
+      models: GEMINI_MODEL_CHAIN,
       timeoutMs: 20_000,
       maxOutputTokens: 512
     });
