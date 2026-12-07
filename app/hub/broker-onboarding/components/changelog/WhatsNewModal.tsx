@@ -44,7 +44,8 @@ import {
   ScrollText,
   CreditCard,
   ShieldAlert,
-  Scale
+  Scale,
+  FileWarning
 } from "lucide-react";
 import { ChangelogEntry } from "@/lib/changelog";
 
@@ -88,7 +89,8 @@ const ICON_MAP: Record<string, typeof Sparkles> = {
   ScrollText,
   CreditCard,
   ShieldAlert,
-  Scale
+  Scale,
+  FileWarning
 };
 
 export default function WhatsNewModal() {

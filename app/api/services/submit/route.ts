@@ -9,7 +9,15 @@ import { notifyStaffOfNewCase } from "@/lib/services/notification-service";
 import { checkRateLimit } from "@/lib/services/rate-limit-service";
 import { servicesData } from "@/app/hub/broker-onboarding/data/services";
 
-const MAX_APPLICATION_FILE_SIZE = 8 * 1024 * 1024;
+// Vercel limita el tamaño del body de las funciones serverless (~4.5MB en la
+// mayoría de los planes) — con applicationFile y workScopeFile pudiendo venir
+// juntos en Hard Money (ver abajo), 8MB cada uno (16MB combinados) garantizaba
+// un 413 "Request Entity Too Large" de la plataforma ANTES de que este código
+// corriera — confirmado en producción: varios brokers no podían admitir
+// clientes de Financiamiento y veían "Unexpected token 'R'... is not valid
+// JSON" (el cuerpo del 413 es texto plano, no JSON). 2MB cada uno deja
+// suficiente margen incluso con ambos archivos presentes a la vez.
+const MAX_APPLICATION_FILE_SIZE = 2 * 1024 * 1024;
 const WORK_SCOPE_SIGNED_URL_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
 const ALLOWED_WORK_SCOPE_TYPES = ["image/jpeg", "image/png", "image/webp", "application/pdf"];
 const RATE_LIMIT_MAX = 15;
@@ -68,7 +76,7 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "El PDF de la solicitud debe ser un archivo PDF" }, { status: 400 });
       }
       if (applicationFile.size > MAX_APPLICATION_FILE_SIZE) {
-        return NextResponse.json({ error: "El PDF de la solicitud no debe superar 8MB" }, { status: 400 });
+        return NextResponse.json({ error: "El PDF de la solicitud no debe superar 2MB" }, { status: 400 });
       }
     }
 
@@ -77,7 +85,7 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "El work scope debe ser una imagen (JPG/PNG/WEBP) o PDF" }, { status: 400 });
       }
       if (workScopeFile.size > MAX_APPLICATION_FILE_SIZE) {
-        return NextResponse.json({ error: "El work scope no debe superar 8MB" }, { status: 400 });
+        return NextResponse.json({ error: "El work scope no debe superar 2MB" }, { status: 400 });
       }
     }
 

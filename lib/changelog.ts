@@ -621,6 +621,15 @@ export const CHANGELOG: ChangelogEntry[] = [
     title: "Centro de Rondas: estado de monitoreo y aviso de fee pendiente",
     description: "Cada tarjeta del Centro de Rondas ahora muestra si la cuenta de monitoreo del cliente está inactiva o si el fee anterior sigue sin pagarse, con un botón para marcar el estado y notificar al broker — funciona tanto para casos admitidos como para clientes directos del roster.",
     tabHint: "Centro de Rondas"
+  },
+  {
+    id: 66,
+    date: "2026-12-07",
+    audience: "broker",
+    icon: "FileWarning",
+    title: "Admitir Cliente: arreglado el error al adjuntar un PDF o comprobante",
+    description: "Algunos brokers no podían completar la admisión de un cliente (Financiamiento, Real Estate o Reparación de Crédito) cuando adjuntaban un PDF o una imagen — ahora el límite de tamaño es más claro (2MB por archivo) y, si el archivo pesa demasiado, se avisa de inmediato con un mensaje claro en vez de un error confuso.",
+    tabHint: "Admitir Cliente"
   }
 ];
 

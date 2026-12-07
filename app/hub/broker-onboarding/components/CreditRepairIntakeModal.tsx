@@ -13,6 +13,10 @@ interface CreditRepairIntakeModalProps {
 
 const OFFICIAL_FORM_LINK = "https://api.leadconnectorhq.com/widget/form/hXr9MAZMR8AHID3LC5cg";
 
+// Mismo límite que MAX_PROOF_SIZE/MAX_APPLICATION_FILE_SIZE en
+// app/api/services/credit-repair-intake/route.ts.
+const MAX_FILE_SIZE_BYTES = 2 * 1024 * 1024;
+
 const CRC_PLATFORMS = ["Credit Hero Score", "IdentityIQ", "SmartCredit", "MyFreeScoreNow", "MyScoreIQ", "PrivacyGuard", "Otro"];
 // MyFreeScoreNow es la única plataforma de las de arriba que soporta
 // verificación con ITIN (el resto exige SSN) — si el cliente tiene ITIN no
@@ -123,10 +127,23 @@ export default function CreditRepairIntakeModal({ isOpen, onClose, onSuccess }: 
         body
       });
 
-      const data = await response.json();
       if (!response.ok) {
-        throw new Error(data.error || "Error al procesar la solicitud");
+        // Un 413 "Request Entity Too Large" (archivo demasiado grande) lo
+        // devuelve la plataforma como texto plano, no JSON — intentar
+        // parsearlo igual tumbaba el modal con un error crudo e ilegible.
+        let message = "Error al procesar la solicitud";
+        try {
+          const data = await response.json();
+          message = data.error || message;
+        } catch {
+          message = response.status === 413
+            ? "Alguno de los archivos adjuntos es demasiado grande. Usa uno de máximo 2MB (puedes tomarle una foto a menor resolución o exportarlo de nuevo comprimido)."
+            : message;
+        }
+        throw new Error(message);
       }
+
+      const data = await response.json();
 
       if (data.warning) setWarning(data.warning);
       setSuccess(true);
@@ -193,13 +210,22 @@ export default function CreditRepairIntakeModal({ isOpen, onClose, onSuccess }: 
               <label className="flex items-center gap-3 px-4 py-3 bg-[#05101F] border border-dashed border-gray-700 rounded-lg cursor-pointer hover:border-cyan-500 transition-colors">
                 <Upload size={18} className="text-gray-500 shrink-0" />
                 <span className="text-xs text-gray-400 truncate">
-                  {proofFile ? proofFile.name : "Sube una captura o PDF del pago (máx. 4MB)"}
+                  {proofFile ? proofFile.name : "Sube una captura o PDF del pago (máx. 2MB)"}
                 </span>
                 <input
                   type="file"
                   accept="image/png,image/jpeg,image/webp,application/pdf"
                   className="hidden"
-                  onChange={(e) => setProofFile(e.target.files?.[0] || null)}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] || null;
+                    if (file && file.size > MAX_FILE_SIZE_BYTES) {
+                      setError(`"${file.name}" pesa demasiado — usa un archivo de máximo 2MB.`);
+                      e.target.value = "";
+                      return;
+                    }
+                    setError("");
+                    setProofFile(file);
+                  }}
                 />
               </label>
             </div>
@@ -289,13 +315,22 @@ export default function CreditRepairIntakeModal({ isOpen, onClose, onSuccess }: 
               <label className="flex items-center gap-3 px-4 py-3 bg-[#0A182D] border border-dashed border-gray-700 rounded-lg cursor-pointer hover:border-cyan-500 transition-colors">
                 <Upload size={18} className="text-gray-500 shrink-0" />
                 <span className="text-xs text-gray-400 truncate">
-                  {applicationFile ? applicationFile.name : "O sube el PDF firmado de tu propia subcuenta (con tu logo), máx. 8MB"}
+                  {applicationFile ? applicationFile.name : "O sube el PDF firmado de tu propia subcuenta (con tu logo), máx. 2MB"}
                 </span>
                 <input
                   type="file"
                   accept="application/pdf"
                   className="hidden"
-                  onChange={(e) => setApplicationFile(e.target.files?.[0] || null)}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] || null;
+                    if (file && file.size > MAX_FILE_SIZE_BYTES) {
+                      setError(`"${file.name}" pesa demasiado — usa un PDF de máximo 2MB.`);
+                      e.target.value = "";
+                      return;
+                    }
+                    setError("");
+                    setApplicationFile(file);
+                  }}
                 />
               </label>
 

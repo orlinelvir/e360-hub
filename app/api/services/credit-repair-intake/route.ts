@@ -9,14 +9,19 @@ import { notifyStaffOfNewCase } from "@/lib/services/notification-service";
 import { createCRCLead, CREDIT_REPAIR_PAYMENT_LINK } from "@/lib/credit-repair-cloud";
 import { addCaseDocument } from "@/lib/services/case-service";
 
-// Vercel limita el tamaño del body de las funciones serverless (4.5MB en la mayoría
-// de los planes) — nos quedamos debajo de eso para no depender de configuración extra.
-const MAX_PROOF_SIZE = 4 * 1024 * 1024;
+// Vercel limita el tamaño del body de las funciones serverless (~4.5MB en la
+// mayoría de los planes). Con proof (requerido) + applicationFile (opcional)
+// pudiendo venir juntos en la misma solicitud, los límites de cada uno tienen
+// que sumar MENOS que ese techo real, no solo quedar cada uno por separado
+// "debajo de 4.5MB" — confirmado en producción: brokers no podían admitir
+// clientes y veían "Unexpected token 'R'... is not valid JSON" (el 413
+// "Request Entity Too Large" de la plataforma es texto plano, no JSON).
+const MAX_PROOF_SIZE = 2 * 1024 * 1024;
 const ALLOWED_PROOF_TYPES = ["image/jpeg", "image/png", "image/webp", "application/pdf"];
 
 // Mismo límite que applicationFile en app/api/services/submit/route.ts — el PDF
 // firmado (con el logo del broker) es opcional acá, nunca bloquea la admisión.
-const MAX_APPLICATION_FILE_SIZE = 8 * 1024 * 1024;
+const MAX_APPLICATION_FILE_SIZE = 2 * 1024 * 1024;
 
 const CREDIT_REPAIR_FEE_AMOUNT = 10;
 const RATE_LIMIT_MAX = 15;
@@ -77,7 +82,7 @@ export async function POST(request: Request) {
     }
 
     if (proof.size > MAX_PROOF_SIZE) {
-      return NextResponse.json({ error: "El comprobante de pago no puede superar 4MB" }, { status: 400 });
+      return NextResponse.json({ error: "El comprobante de pago no puede superar 2MB" }, { status: 400 });
     }
 
     if (!ALLOWED_PROOF_TYPES.includes(proof.type)) {
@@ -89,7 +94,7 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "El documento firmado debe ser un PDF" }, { status: 400 });
       }
       if (applicationFile.size > MAX_APPLICATION_FILE_SIZE) {
-        return NextResponse.json({ error: "El documento firmado no puede superar 8MB" }, { status: 400 });
+        return NextResponse.json({ error: "El documento firmado no puede superar 2MB" }, { status: 400 });
       }
     }
 

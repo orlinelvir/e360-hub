@@ -6,6 +6,9 @@ import { useAuth } from "@/components/AuthProvider";
 import { resolvePipelineCluster } from "@/lib/service-routing";
 import { servicesData } from "@/app/hub/broker-onboarding/data/services";
 
+// Mismo límite que applicationFile/workScopeFile en app/api/services/submit/route.ts.
+const MAX_FILE_SIZE_BYTES = 2 * 1024 * 1024;
+
 interface AdmisionFormModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -104,8 +107,19 @@ export default function AdmisionFormModal({
       });
 
       if (!response.ok) {
-        const data = await response.json();
-        throw new Error(data.error || "Error al procesar la solicitud");
+        // Un 413 "Request Entity Too Large" (archivo demasiado grande) lo
+        // devuelve la plataforma como texto plano, no JSON — intentar
+        // parsearlo igual tumbaba el modal con un error crudo e ilegible.
+        let message = "Error al procesar la solicitud";
+        try {
+          const data = await response.json();
+          message = data.error || message;
+        } catch {
+          message = response.status === 413
+            ? "El archivo que adjuntaste es demasiado grande. Usa uno de máximo 2MB (puedes tomarle una foto a menor resolución o exportarlo de nuevo comprimido)."
+            : message;
+        }
+        throw new Error(message);
       }
 
       const data = await response.json();
@@ -292,13 +306,22 @@ export default function AdmisionFormModal({
                 <label className="flex items-center gap-3 px-4 py-3 bg-[#0A182D] border border-dashed border-gray-700 rounded-lg cursor-pointer hover:border-cyan-500 transition-colors">
                   <Upload size={18} className="text-gray-500 shrink-0" />
                   <span className="text-xs text-gray-400 truncate">
-                    {applicationFile ? applicationFile.name : "Sube el PDF de la solicitud enviada desde tu subcuenta (máx. 8MB)"}
+                    {applicationFile ? applicationFile.name : "Sube el PDF de la solicitud enviada desde tu subcuenta (máx. 2MB)"}
                   </span>
                   <input
                     type="file"
                     accept="application/pdf"
                     className="hidden"
-                    onChange={(e) => setApplicationFile(e.target.files?.[0] || null)}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0] || null;
+                      if (file && file.size > MAX_FILE_SIZE_BYTES) {
+                        setError(`"${file.name}" pesa demasiado — usa un PDF de máximo 2MB.`);
+                        e.target.value = "";
+                        return;
+                      }
+                      setError("");
+                      setApplicationFile(file);
+                    }}
                   />
                 </label>
                 <p className="text-[11px] text-gray-500">
@@ -337,13 +360,22 @@ export default function AdmisionFormModal({
                   <label className="flex items-center gap-3 px-4 py-3 bg-[#0A182D] border border-dashed border-gray-700 rounded-lg cursor-pointer hover:border-cyan-500 transition-colors">
                     <Upload size={18} className="text-gray-500 shrink-0" />
                     <span className="text-xs text-gray-400 truncate">
-                      {workScopeFile ? workScopeFile.name : "Sube el work scope (PDF o imagen, máx. 8MB)"}
+                      {workScopeFile ? workScopeFile.name : "Sube el work scope (PDF o imagen, máx. 2MB)"}
                     </span>
                     <input
                       type="file"
                       accept="application/pdf,image/jpeg,image/png,image/webp"
                       className="hidden"
-                      onChange={(e) => setWorkScopeFile(e.target.files?.[0] || null)}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0] || null;
+                        if (file && file.size > MAX_FILE_SIZE_BYTES) {
+                          setError(`"${file.name}" pesa demasiado — usa un archivo de máximo 2MB.`);
+                          e.target.value = "";
+                          return;
+                        }
+                        setError("");
+                        setWorkScopeFile(file);
+                      }}
                     />
                   </label>
                   {!workScopeFile && (
