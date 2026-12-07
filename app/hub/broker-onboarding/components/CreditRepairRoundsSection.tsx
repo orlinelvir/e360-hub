@@ -23,7 +23,7 @@ import {
   ChevronUp
 } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
-import { readPdfFile, pdfPagesToImages, compressImageFile, blobToBase64 } from "./credit-report/pdf-reader";
+import { readPdfFile, looksScanned, pdfPagesToImages, compressImageFile, blobToBase64 } from "./credit-report/pdf-reader";
 
 // Debe coincidir con MAX_IMAGES del lado del servidor
 // (app/api/credit-repair/round-reports/extract/route.ts).
@@ -596,14 +596,47 @@ function RoundComposerModal({ caseItem, onClose, onSent }: { caseItem: UnifiedCa
     setAnalysisStage("extracting");
     setError("");
     try {
+      // Igual que el Revisor de Reporte de Crédito: si TODOS los PDFs ya
+      // traen texto legible, se manda texto (barato) en vez de rasterizar
+      // cada página a imagen — rasterizar siempre era lo que hacía que un
+      // reporte de solo un par de archivos ya superara el límite de tamaño
+      // de solicitud de la plataforma por el overhead de base64 (confirmado
+      // en producción: 413 "Content Too Large" con solo 2 adjuntos).
+      // Si algún archivo es una foto/captura, o algún PDF sale escaneado, se
+      // cae de vuelta al camino de imágenes para todos los adjuntos — mismo
+      // modo para toda la solicitud, sin mezclar.
+      const onlyPdfs = attachments.every((f) => f.type === "application/pdf");
+      const pdfDocs: { doc: Awaited<ReturnType<typeof readPdfFile>>["doc"]; file: File }[] = [];
+      let anyScanned = false;
+      const textParts0: string[] = [];
+
+      if (onlyPdfs) {
+        // Siempre se leen TODOS los archivos (nunca se corta a medias) — si
+        // alguno sale escaneado, igual hace falta el doc de cada uno para
+        // rasterizarlos todos en el camino de imágenes más abajo.
+        for (const file of attachments) {
+          const { doc, text } = await readPdfFile(file);
+          pdfDocs.push({ doc, file });
+          if (looksScanned(text)) anyScanned = true;
+          else textParts0.push(`=== ${file.name} ===\n${text}`);
+        }
+      }
+      const textParts = onlyPdfs && !anyScanned ? textParts0 : null;
+
       const images: { mimeType: string; data: string }[] = [];
-      for (const file of attachments) {
-        if (images.length >= MAX_EXTRACTION_IMAGES) break;
-        if (file.type === "application/pdf") {
-          const { doc } = await readPdfFile(file);
+      let combinedText = "";
+
+      if (textParts) {
+        combinedText = textParts.join("\n\n");
+      } else {
+        for (const { doc } of pdfDocs) {
+          if (images.length >= MAX_EXTRACTION_IMAGES) break;
           const blobs = await pdfPagesToImages(doc, MAX_EXTRACTION_IMAGES - images.length);
           for (const blob of blobs) images.push({ mimeType: "image/jpeg", data: await blobToBase64(blob) });
-        } else {
+        }
+        for (const file of attachments) {
+          if (images.length >= MAX_EXTRACTION_IMAGES) break;
+          if (file.type === "application/pdf") continue; // ya procesado arriba
           const blob = await compressImageFile(file);
           images.push({ mimeType: "image/jpeg", data: await blobToBase64(blob) });
         }
@@ -617,7 +650,7 @@ function RoundComposerModal({ caseItem, onClose, onSent }: { caseItem: UnifiedCa
       const extractRes = await fetch("/api/credit-repair/round-reports/extract", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ images, contextText })
+        body: JSON.stringify(textParts ? { text: combinedText, contextText } : { images, contextText })
       });
       const extractData = await extractRes.json();
       if (!extractRes.ok) throw new Error(extractData.error || "No se pudo extraer el diagnóstico.");

@@ -4,6 +4,7 @@ import { resolveUserRole, hasPermission } from "@/lib/roles";
 import { checkRateLimit } from "@/lib/services/rate-limit-service";
 import { generateGeminiJson, GeminiInlineImage } from "@/lib/ai/gemini";
 import { buildRoundExtractionSystemInstruction, buildRoundExtractionUserContent } from "@/lib/ai/round-report-prompt";
+import { maskSensitive, clipToMaxBytes } from "@/lib/ai/credit-report-prompt";
 
 // Mismo tope que el Revisor de Reporte de Crédito — debe coincidir con
 // MAX_PAGES del lado del cliente (ver pdf-reader.ts).
@@ -12,6 +13,9 @@ const MAX_IMAGES = 70;
 // de Reporte (8/hora) le cortaría el flujo a media mañana.
 const RATE_LIMIT_MAX = 60;
 const RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
+// Mismo tope que el Revisor de Reporte de Crédito — un reporte real de
+// 60-90 páginas de texto no se acerca a esto.
+const MAX_TEXT_BYTES = 900_000;
 
 interface ExtractedRoundData {
   scores: { equifax: { value: number; delta: number }; transunion: { value: number; delta: number }; experian: { value: number; delta: number } };
@@ -65,25 +69,41 @@ export async function POST(request: Request) {
 
     const body = await request.json();
     const rawImages = Array.isArray(body.images) ? body.images : [];
+    const rawText = typeof body.text === "string" ? body.text : "";
     const contextText = typeof body.contextText === "string" ? body.contextText : "";
+    // Igual que el Revisor de Reporte de Crédito: si el PDF ya trae texto
+    // legible, el cliente manda texto (barato) en vez de rasterizar cada
+    // página a imagen — rasterizar SIEMPRE era lo que hacía que un reporte
+    // de solo un par de páginas ya superara el límite de tamaño de
+    // solicitud de la plataforma por el overhead de base64 (confirmado en
+    // producción: 413 "Content Too Large" con solo 2 archivos adjuntos).
+    const usingImages = rawImages.length > 0;
 
-    if (rawImages.length === 0) {
+    if (!usingImages && rawText.trim().length < 50) {
       return NextResponse.json({ error: "Sube al menos una imagen/página del reporte." }, { status: 400 });
     }
-    if (rawImages.length > MAX_IMAGES) {
+    if (usingImages && rawImages.length > MAX_IMAGES) {
       return NextResponse.json({ error: `Sube un máximo de ${MAX_IMAGES} páginas/imágenes.` }, { status: 400 });
     }
 
-    const images: GeminiInlineImage[] = rawImages.map((img: { mimeType?: string; data?: string }) => ({
-      mimeType: typeof img.mimeType === "string" ? img.mimeType : "image/jpeg",
-      data: typeof img.data === "string" ? img.data : ""
-    }));
-    if (images.some((img) => !img.data)) {
-      return NextResponse.json({ error: "No se pudo leer alguna de las imágenes." }, { status: 400 });
+    let images: GeminiInlineImage[] = [];
+    let text = "";
+
+    if (usingImages) {
+      images = rawImages.map((img: { mimeType?: string; data?: string }) => ({
+        mimeType: typeof img.mimeType === "string" ? img.mimeType : "image/jpeg",
+        data: typeof img.data === "string" ? img.data : ""
+      }));
+      if (images.some((img) => !img.data)) {
+        return NextResponse.json({ error: "No se pudo leer alguna de las imágenes." }, { status: 400 });
+      }
+    } else {
+      text = maskSensitive(rawText);
+      text = clipToMaxBytes(text, MAX_TEXT_BYTES).text;
     }
 
     const systemInstruction = buildRoundExtractionSystemInstruction();
-    const userContent = buildRoundExtractionUserContent(contextText);
+    const userContent = buildRoundExtractionUserContent(contextText, text, usingImages);
 
     let data: unknown;
     try {
