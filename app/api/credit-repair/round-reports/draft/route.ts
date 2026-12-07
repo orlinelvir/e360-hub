@@ -92,6 +92,9 @@ export async function POST(request: Request) {
     return NextResponse.json({ success: true, draft: finalDraft, corrections });
   } catch (error) {
     console.error("Error generando borrador de ronda:", error);
+    if (error instanceof Error && error.message === "rate_limit") {
+      return NextResponse.json({ error: "Gemini alcanzó su límite de uso. Inténtalo de nuevo en unos minutos.", code: "rate_limited" }, { status: 429 });
+    }
     const message = error instanceof Error ? error.message : "Error desconocido";
     return NextResponse.json({ error: message }, { status: 500 });
   }

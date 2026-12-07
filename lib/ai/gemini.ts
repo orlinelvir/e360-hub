@@ -12,7 +12,13 @@ export interface GeminiMessage {
 // algo que de verdad importa en producción (no solo el chat de soporte)
 // debe pasar esta cadena explícitamente vía opts.models, no confiar en el
 // default de 2 modelos.
-export const GEMINI_MODEL_CHAIN = ["gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.5-flash-lite"];
+//
+// 2026-12-07: en el nivel gratis la cuota es POR MODELO (3.6/3.8 Flash: 20
+// peticiones/día, 3.5 Flash Lite: 500/día). Un 429 en un modelo ya NO corta la
+// cadena — se prueba el siguiente, y solo se lanza "rate_limit" si todos
+// devuelven 429. gemini-3.7-flash no existe en el proyecto de producción, se
+// reemplazó por gemini-3.8-flash.
+export const GEMINI_MODEL_CHAIN = ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"];
 
 export interface GeminiInlineImage {
   mimeType: string;
@@ -33,7 +39,7 @@ export interface GeminiResponse {
 // (3.7-flash y 3.5-flash-lite, este último con pool de capacidad separado por ser "lite")
 // en vez de solo uno, y un timeout por intento para no agotar el tiempo de la función
 // serverless esperando a un solo modelo saturado.
-const MODELS = ["gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.5-flash-lite"];
+const MODELS = ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"];
 const PER_MODEL_TIMEOUT_MS = 12_000;
 
 /**
@@ -86,6 +92,7 @@ IMPORTANTE: DEBES RESPONDER ÚNICAMENTE EN FORMATO JSON VÁLIDO CON LA SIGUIENTE
   payload.system_instruction.parts[0].text = promptForJson;
 
   let lastError: Error | null = null;
+  let rateLimitedCount = 0;
 
   for (const model of MODELS) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
@@ -103,8 +110,11 @@ IMPORTANTE: DEBES RESPONDER ÚNICAMENTE EN FORMATO JSON VÁLIDO CON LA SIGUIENTE
 
       if (!response.ok) {
         if (response.status === 429) {
-          console.warn(`Rate limit alcanzado con modelo ${model}.`);
-          throw new Error("rate_limit");
+          // Cuota por modelo: un 429 no agota la cadena (ver generateGeminiJson).
+          console.warn(`Rate limit alcanzado con modelo ${model}, probando el siguiente.`);
+          rateLimitedCount++;
+          lastError = new Error("rate_limit");
+          continue;
         }
         const errorText = await response.text();
         console.warn(`Aviso: Error con modelo ${model} (${response.status}):`, errorText);
@@ -138,9 +148,6 @@ IMPORTANTE: DEBES RESPONDER ÚNICAMENTE EN FORMATO JSON VÁLIDO CON LA SIGUIENTE
         };
       }
     } catch (err) {
-      if (err instanceof Error && err.message === "rate_limit") {
-        throw err;
-      }
       if (err instanceof Error && err.name === "AbortError") {
         console.warn(`Timeout (${PER_MODEL_TIMEOUT_MS}ms) esperando al modelo ${model}.`);
         lastError = new Error(`Timeout esperando modelo ${model}`);
@@ -152,6 +159,9 @@ IMPORTANTE: DEBES RESPONDER ÚNICAMENTE EN FORMATO JSON VÁLIDO CON LA SIGUIENTE
     }
   }
 
+  if (rateLimitedCount === MODELS.length) {
+    throw new Error("rate_limit");
+  }
   throw lastError || new Error("No se pudo conectar con el Asistente IA");
 }
 
@@ -176,7 +186,7 @@ export async function generateGeminiJson(
     throw new Error("Falta la variable de entorno GEMINI_API_KEY");
   }
 
-  const models = opts.models || ["gemini-3.6-flash", "gemini-3.7-flash"];
+  const models = opts.models || ["gemini-3.6-flash", "gemini-3.8-flash"];
   const timeoutMs = opts.timeoutMs || 55_000;
 
   const parts: Array<Record<string, unknown>> = [];
@@ -194,6 +204,7 @@ export async function generateGeminiJson(
   };
 
   let lastError: Error | null = null;
+  let rateLimitedCount = 0;
 
   for (const model of models) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
@@ -209,8 +220,14 @@ export async function generateGeminiJson(
 
       if (!response.ok) {
         if (response.status === 429) {
-          console.warn(`Rate limit alcanzado con modelo ${model}.`);
-          throw new Error("rate_limit");
+          // La cuota de Gemini es POR MODELO (en el nivel gratis, 3.6/3.8 Flash
+          // tienen solo 20 peticiones/día mientras Flash Lite tiene 500). Un 429
+          // en un modelo NO significa que los demás estén agotados — se sigue la
+          // cadena, y solo se lanza rate_limit si TODOS los modelos devolvieron 429.
+          console.warn(`Rate limit alcanzado con modelo ${model}, probando el siguiente.`);
+          rateLimitedCount++;
+          lastError = new Error("rate_limit");
+          continue;
         }
         const errorText = await response.text();
         console.warn(`Aviso: Error con modelo ${model} (${response.status}):`, errorText);
@@ -241,9 +258,6 @@ export async function generateGeminiJson(
         continue;
       }
     } catch (err) {
-      if (err instanceof Error && err.message === "rate_limit") {
-        throw err;
-      }
       if (err instanceof Error && err.name === "AbortError") {
         console.warn(`Timeout (${timeoutMs}ms) esperando al modelo ${model}.`);
         lastError = new Error(`Timeout esperando modelo ${model}`);
@@ -255,5 +269,9 @@ export async function generateGeminiJson(
     }
   }
 
+  // Todos los modelos devolvieron 429 → límite real de cuota, no un fallo transitorio.
+  if (rateLimitedCount === models.length) {
+    throw new Error("rate_limit");
+  }
   throw lastError || new Error("No se pudo conectar con el Asistente IA");
 }
