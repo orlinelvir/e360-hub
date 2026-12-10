@@ -3,7 +3,7 @@
 // Redactor de Correos del Centro de Rondas: correo libre (asunto + mensaje +
 // adjuntos) al broker, al cliente o a quien haga falta, con envío inmediato o
 // programado. NO usa IA. Contrato de la API: lib/credit-repair/email-types.ts.
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import { motion } from "framer-motion";
 import type { User } from "firebase/auth";
 import {
@@ -62,6 +62,10 @@ import { uploadEmailAttachment, validateAttachmentFile, tryDeleteUploaded } from
 import ScheduleSendMenu from "./ScheduleSendMenu";
 import { formatScheduleLong } from "./schedule-options";
 import { EMAIL_TEMPLATES, renderTemplate, type EmailTemplate, type TemplateVars } from "./email-templates";
+import type { BrokerDirectoryEntry } from "@/lib/credit-repair/broker-directory-types";
+import { brokerFirstName, searchAndSortBrokers } from "./broker-search";
+import { invalidateBrokerDirectory, useBrokerDirectory } from "./use-broker-directory";
+import BrokerPicker, { TierBadge, clientsLabel, type BrokerDirectoryState, type BrokerTarget } from "./BrokerPicker";
 
 // ── Constantes ─────────────────────────────────────────────────────────────
 
@@ -318,6 +322,9 @@ interface Recipients {
 
 // ── Campo de destinatarios con chips ───────────────────────────────────────
 
+const MAX_SUGGESTIONS = 6;
+const NO_USED: Map<string, string> = new Map();
+
 function RecipientField({
   label,
   values,
@@ -327,6 +334,11 @@ function RecipientField({
   suggestions,
   placeholder,
   inputId,
+  labelAction,
+  directory,
+  brokerByEmail,
+  used = NO_USED,
+  onPickBroker,
 }: {
   label: string;
   values: string[];
@@ -336,8 +348,20 @@ function RecipientField({
   suggestions?: string[];
   placeholder?: string;
   inputId?: string;
+  /** Contenido a la derecha de la etiqueta (p. ej. el botón "Buscar brokers"). */
+  labelAction?: ReactNode;
+  /** Directorio de brokers: activa el autocompletado. */
+  directory?: BrokerDirectoryState;
+  brokerByEmail?: Map<string, BrokerDirectoryEntry>;
+  /** correo en minúsculas → campo donde ya está ("Para" | "Cc" | "Cco"). */
+  used?: Map<string, string>;
+  onPickBroker?: (broker: BrokerDirectoryEntry) => void;
 }) {
   const [hint, setHint] = useState("");
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(-1);
+  const listId = useId();
+  const optionId = (i: number) => `${listId}-opt-${i}`;
 
   const commit = (raw: string) => {
     const { valid, invalid } = parseEmails(raw);
@@ -348,43 +372,153 @@ function RecipientField({
 
   const available = (suggestions || []).filter((s) => !values.some((v) => v.toLowerCase() === s.toLowerCase()));
 
+  // ── Autocompletado de brokers (estilo Gmail) ──
+  const autocomplete = !!directory && !!onPickBroker;
+  const query = input.trim();
+  const searching = autocomplete && open && query.length > 0;
+  const looksLikeEmail = query.includes("@");
+  const isSelectable = (b: BrokerDirectoryEntry) => !!b.email && !used.has(b.email.toLowerCase());
+  const brokers = directory?.brokers;
+
+  const results = useMemo(() => {
+    if (!searching || !brokers) return [];
+    const found = searchAndSortBrokers(brokers, query, "name");
+    const free = found.filter((b) => !!b.email && !used.has(b.email.toLowerCase()));
+    const blocked = found.filter((b) => !b.email || used.has(b.email.toLowerCase()));
+    return [...free, ...blocked].slice(0, MAX_SUGGESTIONS);
+  }, [searching, brokers, query, used]);
+
+  let statusMessage = "";
+  if (searching && results.length === 0 && !looksLikeEmail && directory) {
+    if (directory.brokers.length === 0) {
+      if (directory.loading) statusMessage = "Cargando brokers…";
+      else if (directory.error) statusMessage = "No se pudo cargar la lista de brokers";
+    } else {
+      statusMessage = "Sin coincidencias entre los brokers registrados";
+    }
+  }
+  const showList = searching && (results.length > 0 || statusMessage !== "");
+  const activeIdx = showList && active >= 0 && active < results.length && isSelectable(results[active]) ? active : -1;
+
+  const pick = (broker: BrokerDirectoryEntry) => {
+    if (!onPickBroker || !isSelectable(broker)) return;
+    onPickBroker(broker);
+    onInputChange("");
+    setHint("");
+    setActive(-1);
+  };
+
+  const moveActive = (dir: 1 | -1) => {
+    const n = results.length;
+    if (n === 0) return;
+    let i = activeIdx;
+    for (let step = 0; step < n; step += 1) {
+      i = i < 0 ? (dir === 1 ? 0 : n - 1) : (i + dir + n) % n;
+      if (isSelectable(results[i])) {
+        setActive(i);
+        return;
+      }
+    }
+    setActive(-1);
+  };
+
   return (
-    <div>
-      <label htmlFor={inputId} className={LABEL_CLASS}>{label}</label>
+    <div className="relative">
+      <div className="flex items-end justify-between gap-2 mb-1">
+        <label htmlFor={inputId} className={`${LABEL_CLASS} mb-0`}>{label}</label>
+        {labelAction}
+      </div>
       <div
         className={`bg-[#05101F] border rounded-xl px-2.5 py-2 flex flex-wrap items-center gap-1.5 focus-within:border-rose-500/50 ${
           hint ? "border-red-500/50" : "border-gray-800"
         }`}
       >
-        {values.map((email) => (
-          <span key={email} className="inline-flex items-center gap-1 pl-2.5 pr-1 py-1 bg-rose-500/10 border border-rose-500/30 rounded-full text-[11px] text-rose-100">
-            {email}
-            <button
-              type="button"
-              onClick={() => onChange(values.filter((v) => v !== email))}
-              aria-label={`Quitar ${email}`}
-              className="p-0.5 rounded-full text-rose-300 hover:text-white hover:bg-rose-500/30"
+        {values.map((email) => {
+          const known = brokerByEmail?.get(email.toLowerCase());
+          return (
+            <span
+              key={email}
+              title={known ? `${known.name} <${email}>` : undefined}
+              className="inline-flex items-center gap-1 max-w-full pl-2.5 pr-1 py-1 bg-rose-500/10 border border-rose-500/30 rounded-full text-[11px] text-rose-100"
             >
-              <X size={11} />
-            </button>
-          </span>
-        ))}
+              <span className="truncate max-w-[260px]">
+                {known && known.name.toLowerCase() !== email ? (
+                  <>
+                    <span className="font-bold">{known.name}</span> <span className="text-rose-200/60">{email}</span>
+                  </>
+                ) : (
+                  email
+                )}
+              </span>
+              <button
+                type="button"
+                onClick={() => onChange(values.filter((v) => v !== email))}
+                aria-label={`Quitar ${known ? `${known.name} (${email})` : email}`}
+                className="p-0.5 shrink-0 rounded-full text-rose-300 hover:text-white hover:bg-rose-500/30"
+              >
+                <X size={11} />
+              </button>
+            </span>
+          );
+        })}
         <input
           id={inputId}
           type="text"
           inputMode="email"
           autoComplete="off"
+          role={autocomplete ? "combobox" : undefined}
+          aria-autocomplete={autocomplete ? "list" : undefined}
+          aria-expanded={autocomplete ? showList : undefined}
+          aria-controls={autocomplete && showList ? listId : undefined}
+          aria-activedescendant={activeIdx >= 0 ? optionId(activeIdx) : undefined}
           value={input}
-          placeholder={values.length === 0 ? placeholder || "correo@ejemplo.com" : ""}
+          placeholder={values.length === 0 ? placeholder || (autocomplete ? "Escribe un nombre o correo" : "correo@ejemplo.com") : ""}
           onChange={(e) => {
             const v = e.target.value;
-            if (/[,;\s]$/.test(v) && v.trim()) commit(v);
+            setOpen(true);
+            setActive(-1);
+            // Coma o punto y coma confirman; el espacio solo confirma si ya es un correo (si no, es parte de un nombre).
+            const confirms = /[,;]$/.test(v) || (/\s$/.test(v) && v.includes("@"));
+            if (confirms && v.trim()) commit(v);
             else {
               onInputChange(v);
               if (hint) setHint("");
             }
           }}
+          onFocus={() => setOpen(true)}
           onKeyDown={(e) => {
+            if (showList) {
+              if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                e.preventDefault();
+                moveActive(e.key === "ArrowDown" ? 1 : -1);
+                return;
+              }
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setOpen(false);
+                setActive(-1);
+                return;
+              }
+              if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey && activeIdx >= 0) {
+                e.preventDefault();
+                pick(results[activeIdx]);
+                return;
+              }
+              // Enter sobre un texto que no es un correo: toma la primera coincidencia en vez de marcar error.
+              if (e.key === "Enter" && !parseEmails(input).valid.length) {
+                const first = results.find(isSelectable);
+                if (first) {
+                  e.preventDefault();
+                  pick(first);
+                  return;
+                }
+              }
+            } else if (autocomplete && (e.key === "ArrowDown" || e.key === "ArrowUp") && query && !open) {
+              e.preventDefault();
+              setOpen(true);
+              return;
+            }
             if ((e.key === "Enter" || e.key === "Tab" || e.key === ",") && input.trim()) {
               e.preventDefault();
               commit(input);
@@ -392,10 +526,57 @@ function RecipientField({
               onChange(values.slice(0, -1));
             }
           }}
-          onBlur={() => input.trim() && commit(input)}
+          onBlur={() => {
+            setOpen(false);
+            setActive(-1);
+            if (input.trim()) commit(input);
+          }}
           className="flex-1 min-w-[160px] bg-transparent text-xs text-white placeholder-gray-600 focus:outline-none py-1"
         />
       </div>
+      {showList && (
+        <div
+          // El clic en una sugerencia no debe quitarle el foco al campo (si no, el blur confirmaría lo escrito como correo).
+          onMouseDown={(e) => e.preventDefault()}
+          className="absolute left-0 right-0 top-full mt-1 z-50 bg-[#0A182D] border border-gray-700 rounded-xl shadow-2xl overflow-hidden"
+        >
+          {results.length > 0 ? (
+            <ul id={listId} role="listbox" aria-label={`Brokers para ${label}`} className="max-h-72 overflow-y-auto py-1">
+              {results.map((b, i) => {
+                const where = b.email ? used.get(b.email.toLowerCase()) : undefined;
+                const disabled = !isSelectable(b);
+                return (
+                  <li
+                    key={b.uid}
+                    id={optionId(i)}
+                    role="option"
+                    aria-selected={i === activeIdx}
+                    aria-disabled={disabled}
+                    onClick={() => pick(b)}
+                    onMouseEnter={() => !disabled && setActive(i)}
+                    className={`px-3 py-2 ${disabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer"} ${i === activeIdx ? "bg-rose-500/15" : "hover:bg-white/5"}`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="text-xs font-bold text-white truncate">{b.name}</span>
+                      <TierBadge tier={b.tier} />
+                      <span className="ml-auto shrink-0 text-[10px] text-gray-500">{clientsLabel(b.creditRepairClients)}</span>
+                    </div>
+                    <p className={`text-[11px] truncate ${b.email ? "text-gray-400" : "text-amber-300"}`}>
+                      {b.email || "Sin correo registrado"}
+                      {where ? <span className="text-emerald-300"> · Ya está en {where}</span> : null}
+                    </p>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <p className="px-3 py-2 text-[11px] text-gray-500">{statusMessage}</p>
+          )}
+        </div>
+      )}
+      <span className="sr-only" role="status" aria-live="polite">
+        {showList ? (results.length > 0 ? `${results.length} brokers sugeridos` : statusMessage) : ""}
+      </span>
       {hint && <p className="text-[11px] text-red-300 mt-1">{hint}</p>}
       {available.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
@@ -553,6 +734,36 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
   useDialogFocus(panelRef, to.length > 0 ? fid("subject") : fid("to"));
 
   const suggestions = useMemo(() => dedupeEmails(prefill?.to ?? []), [prefill?.to]);
+
+  // ── Directorio de brokers (búsqueda en Para/Cc/Cco y selector) ──
+  const { brokers: directoryBrokers, loading: directoryLoading, error: directoryError, reload: reloadDirectory } = useBrokerDirectory(user);
+  const directory = useMemo<BrokerDirectoryState>(
+    () => ({ brokers: directoryBrokers, loading: directoryLoading, error: directoryError, reload: reloadDirectory }),
+    // reloadDirectory cambia en cada render del hook; solo importa cuando cambian los datos.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [directoryBrokers, directoryLoading, directoryError]
+  );
+  const brokerByEmail = useMemo(() => {
+    const map = new Map<string, BrokerDirectoryEntry>();
+    for (const b of directoryBrokers) {
+      const email = b.email.toLowerCase();
+      if (email && !map.has(email)) map.set(email, b);
+    }
+    return map;
+  }, [directoryBrokers]);
+  // Correo → campo donde ya está (para no ofrecerlo dos veces).
+  const usedEmails = useMemo(() => {
+    const map = new Map<string, string>();
+    (["to", "cc", "bcc"] as const).forEach((field) => {
+      const label = field === "to" ? "Para" : field === "cc" ? "Cc" : "Cco";
+      for (const email of field === "to" ? to : field === "cc" ? cc : bcc) {
+        const key = email.toLowerCase();
+        if (!map.has(key)) map.set(key, label);
+      }
+    });
+    return map;
+  }, [to, cc, bcc]);
+  const autoGreetingRef = useRef<string | null>(null);
 
   // ── Recopilar destinatarios (incluye lo que quedó escrito sin confirmar) ──
   const collectRecipients = (): Recipients => {
@@ -847,15 +1058,74 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
   }, [templatesOpen]);
 
   // ── Destinatarios con tope ──
-  const applyRecipients = (field: "to" | "cc" | "bcc", next: string[]) => {
+  // Si el saludo está vacío (o lo puso esta misma lógica) y en Para queda UN solo broker, saluda por su nombre.
+  const reconcileGreeting = (nextTo: string[]) => {
+    const auto = autoGreetingRef.current;
+    const only = nextTo.length === 1 ? brokerByEmail.get(nextTo[0].toLowerCase()) : undefined;
+    const name = only && (recipientType === "broker" || recipientType === "other") ? brokerFirstName(only.name) : "";
+    const effective = (greetingOverride ?? derivedGreeting).trim();
+    if (name) {
+      if (effective === "" || (auto !== null && effective === auto)) {
+        autoGreetingRef.current = name;
+        setGreetingOverride(name);
+      }
+    } else if (auto !== null && greetingOverride === auto) {
+      // Ya no es un único broker: el saludo automático deja de aplicar.
+      autoGreetingRef.current = null;
+      setGreetingOverride(null);
+    }
+  };
+
+  const applyRecipients = (field: "to" | "cc" | "bcc", next: string[]): string[] => {
     const others = (field === "to" ? 0 : to.length) + (field === "cc" ? 0 : cc.length) + (field === "bcc" ? 0 : bcc.length);
     const clipped = next.slice(0, Math.max(0, MAX_RECIPIENTS - others));
     if (clipped.length < next.length) setFormError(`Máximo ${MAX_RECIPIENTS} destinatarios en total (Para, Cc y Cco).`);
     else setFormError("");
-    if (field === "to") setTo(clipped);
-    else if (field === "cc") setCc(clipped);
+    if (field === "to") {
+      setTo(clipped);
+      const before = new Set(to.map((e) => e.toLowerCase()));
+      if (recipientType === "other" && clipped.some((e) => !before.has(e.toLowerCase()) && brokerByEmail.has(e.toLowerCase()))) {
+        setRecipientType("broker");
+      }
+      reconcileGreeting(clipped);
+    } else if (field === "cc") setCc(clipped);
     else setBcc(clipped);
     touch();
+    return clipped;
+  };
+
+  // Agrega brokers (del autocompletado o del selector) al campo elegido.
+  const addBrokers = (field: BrokerTarget, picked: BrokerDirectoryEntry[]) => {
+    const emails = picked.map((b) => b.email).filter(Boolean);
+    if (emails.length === 0) return;
+    if (field !== "to") setShowCcBcc(true);
+    const current = field === "to" ? to : field === "cc" ? cc : bcc;
+    applyRecipients(field, dedupeEmails([...current, ...emails]));
+  };
+
+  // Aviso de privacidad: varios brokers visibles (Para/Cc) ven los correos de los demás.
+  // Sin depender del directorio (puede no haber cargado): en un correo para brokers, cualquier
+  // destinatario visible que no sea el remitente también cuenta.
+  const myEmail = user?.email?.trim().toLowerCase() ?? "";
+  const visibleBrokerEmails = useMemo(() => {
+    const visible = dedupeEmails([...to, ...cc]);
+    const exposed = visible.filter((email) => brokerByEmail.has(email) || (recipientType === "broker" && email !== myEmail));
+    return exposed;
+  }, [to, cc, brokerByEmail, recipientType, myEmail]);
+  const moveBrokersToBcc = () => {
+    const moving = new Set(visibleBrokerEmails);
+    const nextTo = to.filter((e) => !moving.has(e.toLowerCase()));
+    setTo(nextTo);
+    setCc(cc.filter((e) => !moving.has(e.toLowerCase())));
+    setBcc(dedupeEmails([...bcc, ...visibleBrokerEmails]));
+    setShowCcBcc(true);
+    setFormError("");
+    reconcileGreeting(nextTo);
+    touch();
+  };
+  const putMyEmailInTo = () => {
+    const mine = user?.email?.trim();
+    if (mine) applyRecipients("to", dedupeEmails([...to, mine]));
   };
 
   const changeRecipientType = (next: OutboundRecipientType) => {
@@ -1004,6 +1274,7 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
         text: kind === "schedule" ? `Programado para el ${formatScheduleLong(when)}` : `Enviado a ${record.to.join(", ")}`,
       });
       setPhase("done");
+      invalidateBrokerDirectory(); // cambia "último contacto" de los brokers
     } catch (err) {
       setPhase("idle");
       setFormError(errorMessage(err));
@@ -1251,16 +1522,80 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
 
               {/* Para / Cc / Cco */}
               <div className="space-y-3">
-                <RecipientField inputId={fid("to")} label="Para" values={to} onChange={(n) => applyRecipients("to", n)} input={toInput} onInputChange={setToInput} suggestions={suggestions} />
+                <RecipientField
+                  inputId={fid("to")}
+                  label="Para"
+                  values={to}
+                  onChange={(n) => applyRecipients("to", n)}
+                  input={toInput}
+                  onInputChange={setToInput}
+                  suggestions={suggestions}
+                  directory={directory}
+                  brokerByEmail={brokerByEmail}
+                  used={usedEmails}
+                  onPickBroker={(b) => addBrokers("to", [b])}
+                  labelAction={
+                    <BrokerPicker
+                      directory={directory}
+                      used={usedEmails}
+                      remaining={Math.max(0, MAX_RECIPIENTS - to.length - cc.length - bcc.length)}
+                      disabled={locked}
+                      portalRef={panelRef}
+                      onAdd={addBrokers}
+                    />
+                  }
+                />
                 {!showCcBcc ? (
                   <button type="button" onClick={() => setShowCcBcc(true)} className="text-[11px] font-bold text-rose-400 hover:text-rose-300">
                     + Cc / Cco
                   </button>
                 ) : (
                   <>
-                    <RecipientField inputId={fid("cc")} label="Cc" values={cc} onChange={(n) => applyRecipients("cc", n)} input={ccInput} onInputChange={setCcInput} />
-                    <RecipientField inputId={fid("bcc")} label="Cco (copia oculta)" values={bcc} onChange={(n) => applyRecipients("bcc", n)} input={bccInput} onInputChange={setBccInput} />
+                    <RecipientField
+                      inputId={fid("cc")}
+                      label="Cc"
+                      values={cc}
+                      onChange={(n) => applyRecipients("cc", n)}
+                      input={ccInput}
+                      onInputChange={setCcInput}
+                      directory={directory}
+                      brokerByEmail={brokerByEmail}
+                      used={usedEmails}
+                      onPickBroker={(b) => addBrokers("cc", [b])}
+                    />
+                    <RecipientField
+                      inputId={fid("bcc")}
+                      label="Cco (copia oculta)"
+                      values={bcc}
+                      onChange={(n) => applyRecipients("bcc", n)}
+                      input={bccInput}
+                      onInputChange={setBccInput}
+                      directory={directory}
+                      brokerByEmail={brokerByEmail}
+                      used={usedEmails}
+                      onPickBroker={(b) => addBrokers("bcc", [b])}
+                    />
                   </>
+                )}
+                {visibleBrokerEmails.length >= 2 && (
+                  <div role="status" className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                    <AlertTriangle size={14} className="shrink-0 text-amber-400" />
+                    <span className="flex-1 min-w-[200px]">Verán los correos de los demás. Usa Cco para mantenerlos privados.</span>
+                    <button type="button" onClick={moveBrokersToBcc} className="font-bold text-amber-300 hover:text-white underline underline-offset-2 whitespace-nowrap">
+                      Mover a Cco
+                    </button>
+                  </div>
+                )}
+                {to.length === 0 && !toInput.trim() && (cc.length > 0 || bcc.length > 0) && (
+                  <div role="status" className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                    <AlertTriangle size={14} className="shrink-0 text-amber-400" />
+                    <span className="flex-1 min-w-[200px]">Para está vacío: el envío necesita al menos un correo ahí. Pon tu correo o un destinatario en Para; el resto puede quedarse en Cco.</span>
+                    {user?.email && (
+                      <button type="button" onClick={putMyEmailInTo} className="font-bold text-amber-300 hover:text-white underline underline-offset-2 whitespace-nowrap">
+                        Poner mi correo en Para
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
 

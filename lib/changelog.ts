@@ -648,6 +648,15 @@ export const CHANGELOG: ChangelogEntry[] = [
     title: "Redactor de Correos: pega desde Gemini y se conserva el formato",
     description: "Al pegar un correo escrito por Gemini (o ChatGPT, Word, Gmail) en el Redactor, ahora se respetan los párrafos, negritas, listas y títulos. El asunto, el saludo y la firma que venían dentro del texto pasan solos a su propio campo (adiós al \"Hola Estimado Héctor,,\"), y puedes revertirlo con \"Deshacer\". Si Gemini borró un enlace y dejó \"[suspicious link removed]\", el Redactor te avisa y te deja convertirlo en un botón. Además hay una barra con Negrita, Cursiva, Título y Lista para dar formato directamente.",
     tabHint: "Centro de Rondas"
+  },
+  {
+    id: 69,
+    date: "2026-12-09",
+    audience: "staff",
+    icon: "Mail",
+    title: "Redactor de Correos: busca y elige brokers sin escribir sus correos, y nueva vista Brokers",
+    description: "En el Redactor, al escribir en Para, Cc o Cco aparecen los brokers que coinciden (por nombre, correo, teléfono o nivel) para elegirlos con un clic. El botón \"Buscar brokers\" abre una lista con búsqueda, orden (A–Z, más clientes de crédito, más recientes, último contacto) y selección múltiple. Si agregas varios brokers en Para o Cc, te avisa que verán los correos de los demás y puedes pasarlos a Cco con un clic. En el Centro de Rondas hay una nueva vista \"Brokers\" con el mismo buscador y orden, que además muestra sus clientes de crédito, rondas atrasadas y cuándo fue el último correo, con botón \"Escribir\" por broker o a varios a la vez.",
+    tabHint: "Centro de Rondas"
   }
 ];
 

@@ -24,7 +24,8 @@ import {
   Users,
   LayoutDashboard,
   Inbox,
-  PenSquare
+  PenSquare,
+  Briefcase
 } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
 import type { OutboundCaseRef, OutboundEmailRecord } from "@/lib/credit-repair/email-types";
@@ -32,6 +33,8 @@ import CreditRepairPipeline from "./credit-repair/CreditRepairPipeline";
 import type { OverviewCase } from "./credit-repair/overview-types";
 import EmailComposerModal, { callEmailApi, type ComposerPrefill } from "./credit-repair/EmailComposerModal";
 import EmailOutbox from "./credit-repair/EmailOutbox";
+import BrokerDirectory from "./credit-repair/BrokerDirectory";
+import { invalidateBrokerDirectory } from "./credit-repair/use-broker-directory";
 import { readPdfFile, looksScanned, pdfPagesToImages, compressImageFile, blobToBase64 } from "./credit-report/pdf-reader";
 
 // Debe coincidir con MAX_IMAGES del lado del servidor
@@ -105,10 +108,10 @@ function caseRefParams(c: UnifiedCase): string {
   return `brokerId=${encodeURIComponent(c.brokerId!)}&clientId=${encodeURIComponent(c.clientId!)}`;
 }
 
-type RondasView = "clientes" | "panorama" | "bandeja";
+type RondasView = "clientes" | "panorama" | "brokers" | "bandeja";
 
 const VIEW_STORAGE_KEY = "creditRepairRoundsView";
-const VALID_VIEWS: RondasView[] = ["clientes", "panorama", "bandeja"];
+const VALID_VIEWS: RondasView[] = ["clientes", "panorama", "brokers", "bandeja"];
 
 // Apertura del Redactor de Correos: `key` fuerza un montaje nuevo cada vez.
 interface EmailComposerState {
@@ -352,6 +355,7 @@ export default function CreditRepairRoundsSection() {
         {([
           { id: "clientes", label: "Clientes", icon: <Users size={14} /> },
           { id: "panorama", label: "Panorama", icon: <LayoutDashboard size={14} /> },
+          { id: "brokers", label: "Brokers", icon: <Briefcase size={14} /> },
           { id: "bandeja", label: "Bandeja de salida", icon: <Inbox size={14} /> }
         ] as { id: RondasView; label: string; icon: ReactNode }[]).map((t) => (
           <button
@@ -392,6 +396,20 @@ export default function CreditRepairRoundsSection() {
           onNewRound={(c) => setComposerCase(overviewToUnified(c))}
           onHistory={(c) => setHistoryCase(overviewToUnified(c))}
           onMonitoring={(c) => setMonitoringCase(overviewToUnified(c))}
+        />
+      )}
+
+      {view === "brokers" && (
+        <BrokerDirectory
+          refreshKey={emailRefreshKey}
+          onCompose={(list) =>
+            openEmailComposer({
+              to: list.map((b) => b.email).filter(Boolean),
+              recipientFirstName: list.length === 1 ? firstNameOf(list[0].name) : undefined,
+              recipientType: "broker",
+              caseRef: null
+            })
+          }
         />
       )}
 
@@ -541,7 +559,10 @@ export default function CreditRepairRoundsSection() {
             prefill={emailComposer.prefill}
             initialDraft={emailComposer.initialDraft}
             onClose={() => setEmailComposer(null)}
-            onSent={bumpRefresh}
+            onSent={() => {
+              invalidateBrokerDirectory(); // "Último contacto" de los brokers cambió
+              bumpRefresh();
+            }}
           />
         )}
       </AnimatePresence>
