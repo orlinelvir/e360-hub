@@ -8,7 +8,7 @@
 import { useDeferredValue, useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, Check, Loader2, RotateCcw, Search, Users, X } from "lucide-react";
-import { MAX_RECIPIENTS } from "@/lib/credit-repair/email-types";
+import { MAX_BATCH_RECIPIENTS, MAX_RECIPIENTS } from "@/lib/credit-repair/email-types";
 import type { BrokerDirectoryEntry } from "@/lib/credit-repair/broker-directory-types";
 import { BROKER_SORT_OPTIONS, formatLastContact, searchAndSortBrokers, type BrokerSortKey } from "./broker-search";
 
@@ -19,6 +19,20 @@ export interface BrokerDirectoryState {
   loading: boolean;
   error: string | null;
   reload: () => void | Promise<void>;
+}
+
+/** Cuántos destinatarios más caben en cada campo del Redactor.
+ *  · Envío por separado (individualAllowed): Para hasta MAX_BATCH_RECIPIENTS; Cc + Cco comparten MAX_RECIPIENTS.
+ *  · Un solo correo compartido: MAX_RECIPIENTS en total (los tres campos suman lo mismo). */
+export interface BrokerPickerCapacity {
+  to: number;
+  cc: number;
+  bcc: number;
+  /** true = al poner 2 o más en Para, cada uno recibe su propio correo (tope de Para = MAX_BATCH_RECIPIENTS). */
+  individualAllowed: boolean;
+  /** Cuántos caben en Para si la selección es de UNO solo (no se envía por separado, así que aplica el tope
+   *  compartido con Cc/Cco). Solo se define cuando Para está vacío; sin definir = no aplica. */
+  toSingle?: number;
 }
 
 const PAGE_SIZE = 50;
@@ -64,15 +78,15 @@ function trapTab(e: { shiftKey: boolean; preventDefault: () => void }, container
 function PickerSheet({
   directory,
   used,
-  remaining,
+  capacity,
   onClose,
   onAdd,
 }: {
   directory: BrokerDirectoryState;
   /** correo en minúsculas → "Para" | "Cc" | "Cco" (ya está en el correo). */
   used: Map<string, string>;
-  /** Cuántos destinatarios más caben (MAX_RECIPIENTS menos los que ya hay). */
-  remaining: number;
+  /** Cuántos destinatarios más caben en cada campo. */
+  capacity: BrokerPickerCapacity;
   onClose: () => void;
   onAdd: (target: BrokerTarget, brokers: BrokerDirectoryEntry[]) => void;
 }) {
@@ -118,7 +132,11 @@ function PickerSheet({
   const results = useMemo(() => searchAndSortBrokers(brokers, deferredQuery, sort), [brokers, deferredQuery, sort]);
   const usedIn = (b: BrokerDirectoryEntry) => (b.email ? used.get(b.email.toLowerCase()) : undefined);
   const selectableResults = results.filter((b) => b.email && !usedIn(b));
-  const room = Math.max(0, remaining - selected.size);
+  // Se puede seleccionar hasta lo que quepa en el campo más grande; cada botón "Agregar a …" se
+  // habilita solo si la selección cabe en ese campo.
+  const maxRoom = Math.max(capacity.to, capacity.cc, capacity.bcc);
+  const room = Math.max(0, maxRoom - selected.size);
+  const sharedRoom = Math.max(capacity.cc, capacity.bcc);
 
   const selectedBrokers = useMemo(() => {
     const seen = new Set<string>();
@@ -133,10 +151,14 @@ function PickerSheet({
     return out;
   }, [brokers, selected]);
 
+  const tooSmall = selectedBrokers.length > 0 ? (["to", "cc", "bcc"] as const).filter((t) => selectedBrokers.length > capacity[t]) : [];
+  const limitText = capacity.individualAllowed
+    ? `Para admite hasta ${MAX_BATCH_RECIPIENTS} (cada uno recibe su propio correo) y Cc + Cco hasta ${MAX_RECIPIENTS} en total.`
+    : `el máximo es ${MAX_RECIPIENTS} en total (Para, Cc y Cco).`;
   const capMessage = (n: number) =>
     n <= 0
-      ? `Ya llegaste al máximo de ${MAX_RECIPIENTS} destinatarios en total (Para, Cc y Cco).`
-      : `Solo caben ${n} destinatario${n === 1 ? "" : "s"} más: el máximo es ${MAX_RECIPIENTS} en total (Para, Cc y Cco).`;
+      ? `Ya no caben más destinatarios: ${limitText}`
+      : `Solo caben ${n} destinatario${n === 1 ? "" : "s"} más: ${limitText}`;
 
   const toggle = (b: BrokerDirectoryEntry) => {
     const email = b.email.toLowerCase();
@@ -168,7 +190,7 @@ function PickerSheet({
     }
     const pending = selectableResults.filter((b) => !selected.has(b.email.toLowerCase())).length;
     setSelected(next);
-    setNotice(pending > added ? `Se seleccionaron ${added} de ${pending}: el máximo es ${MAX_RECIPIENTS} destinatarios en total (Para, Cc y Cco).` : "");
+    setNotice(pending > added ? `Se seleccionaron ${added} de ${pending}: ${limitText}` : "");
   };
 
   const clear = () => {
@@ -356,26 +378,54 @@ function PickerSheet({
         <div className="px-4 py-3 border-t border-gray-800 shrink-0 space-y-2">
           <p className="text-[11px] text-gray-400">
             <span className="font-bold text-white">{selected.size}</span> {selected.size === 1 ? "seleccionado" : "seleccionados"}
-            <span className="text-gray-500"> · caben {room} más (máx. {MAX_RECIPIENTS} entre Para, Cc y Cco)</span>
+            {capacity.individualAllowed ? (
+              <span className="text-gray-500">
+                {" "}
+                · caben {Math.max(0, capacity.to - selected.size)} más en Para (máx. {MAX_BATCH_RECIPIENTS}) y {Math.max(0, sharedRoom - selected.size)} en Cc/Cco (máx. {MAX_RECIPIENTS} entre los dos)
+              </span>
+            ) : (
+              <span className="text-gray-500"> · caben {room} más (máx. {MAX_RECIPIENTS} entre Para, Cc y Cco)</span>
+            )}
           </p>
           <div className="flex flex-wrap gap-2">
-            {(["to", "cc", "bcc"] as const).map((target) => (
-              <button
-                key={target}
-                type="button"
-                disabled={selectedBrokers.length === 0}
-                onClick={() => onAdd(target, selectedBrokers)}
-                className={`flex-1 min-w-[110px] px-3 py-2 rounded-xl text-xs font-extrabold transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
-                  target === "to"
-                    ? "bg-rose-500 hover:bg-rose-400 text-black"
-                    : "bg-[#05101F] hover:bg-gray-800 text-gray-200 border border-gray-700"
-                }`}
-              >
-                Agregar a {TARGET_LABEL[target]}
-              </button>
-            ))}
+            {(["to", "cc", "bcc"] as const).map((target) => {
+              const fits =
+                selectedBrokers.length <= capacity[target] &&
+                !(target === "to" && selectedBrokers.length === 1 && capacity.toSingle !== undefined && capacity.toSingle < 1);
+              return (
+                <button
+                  key={target}
+                  type="button"
+                  disabled={selectedBrokers.length === 0 || !fits}
+                  title={
+                    selectedBrokers.length > 0 && !fits
+                      ? target === "to" && selectedBrokers.length === 1 && capacity.toSingle !== undefined && capacity.toSingle < 1
+                        ? `Para un solo correo el máximo es ${MAX_RECIPIENTS} entre Para, Cc y Cco, y ya está lleno. Quita algún copiado.`
+                        : `En ${TARGET_LABEL[target]} solo caben ${capacity[target]} más. Quita algunos de la selección.`
+                      : undefined
+                  }
+                  onClick={() => onAdd(target, selectedBrokers)}
+                  className={`flex-1 min-w-[110px] px-3 py-2 rounded-xl text-xs font-extrabold transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                    target === "to"
+                      ? "bg-rose-500 hover:bg-rose-400 text-black disabled:hover:bg-rose-500"
+                      : "bg-[#05101F] hover:bg-gray-800 text-gray-200 border border-gray-700"
+                  }`}
+                >
+                  Agregar a {TARGET_LABEL[target]}
+                </button>
+              );
+            })}
           </div>
-          <p className="text-[10px] text-gray-500">Con varios brokers, Cco evita que vean los correos de los demás.</p>
+          {tooSmall.length > 0 && (
+            <p className="text-[10px] text-amber-300">
+              {selectedBrokers.length} seleccionados no caben en {tooSmall.map((t) => `${TARGET_LABEL[t]} (caben ${capacity[t]})`).join(" ni en ")}. Quita algunos o elige otro campo.
+            </p>
+          )}
+          <p className="text-[10px] text-gray-500">
+            {capacity.individualAllowed
+              ? "Con varios brokers en Para, cada uno recibe su propio correo con su saludo: nadie ve los correos de los demás."
+              : "Con varios brokers, Cco evita que vean los correos de los demás."}
+          </p>
         </div>
       </div>
     </div>
@@ -387,14 +437,14 @@ function PickerSheet({
 export default function BrokerPicker({
   directory,
   used,
-  remaining,
+  capacity,
   disabled,
   portalRef,
   onAdd,
 }: {
   directory: BrokerDirectoryState;
   used: Map<string, string>;
-  remaining: number;
+  capacity: BrokerPickerCapacity;
   disabled?: boolean;
   /** Contenedor (el panel del Redactor) donde se dibuja la hoja para que quepa dentro de él. */
   portalRef: RefObject<HTMLElement | null>;
@@ -434,7 +484,7 @@ export default function BrokerPicker({
           <PickerSheet
             directory={directory}
             used={used}
-            remaining={remaining}
+            capacity={capacity}
             onClose={() => setOpen(false)}
             onAdd={(target, brokers) => {
               onAdd(target, brokers);

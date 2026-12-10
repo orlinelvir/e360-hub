@@ -47,11 +47,14 @@ import {
 import {
   MAX_ATTACHMENTS,
   MAX_ATTACHMENT_BYTES,
+  MAX_BATCH_RECIPIENTS,
   MAX_TOTAL_ATTACHMENT_BYTES,
   MAX_BODY_LENGTH,
   MAX_RECIPIENTS,
   MAX_SUBJECT_LENGTH,
   isValidEmail,
+  type ComposeBatchRequest,
+  type ComposeBatchResponse,
   type ComposeEmailRequest,
   type OutboundCaseRef,
   type OutboundEmailAttachment,
@@ -65,7 +68,8 @@ import { EMAIL_TEMPLATES, renderTemplate, type EmailTemplate, type TemplateVars 
 import type { BrokerDirectoryEntry } from "@/lib/credit-repair/broker-directory-types";
 import { brokerFirstName, searchAndSortBrokers } from "./broker-search";
 import { invalidateBrokerDirectory, useBrokerDirectory } from "./use-broker-directory";
-import BrokerPicker, { TierBadge, clientsLabel, type BrokerDirectoryState, type BrokerTarget } from "./BrokerPicker";
+import BrokerPicker, { TierBadge, clientsLabel, type BrokerDirectoryState, type BrokerPickerCapacity, type BrokerTarget } from "./BrokerPicker";
+import BatchResultPanel from "./BatchResultPanel";
 
 // ── Constantes ─────────────────────────────────────────────────────────────
 
@@ -275,6 +279,82 @@ function parseEmails(raw: string): { valid: string[]; invalid: string[] } {
 
 const MENTIONS_ATTACHMENT_RE = /adjunt|attach/i;
 
+// ── Envío individual (un correo por destinatario) ──────────────────────────
+
+type RecipientField3 = "to" | "cc" | "bcc";
+
+/** Cuántos correos admite un campo, dado lo que hay en los otros.
+ *  · Envío por separado (hay 2+ en Para y no se apagó): Para hasta MAX_BATCH_RECIPIENTS; Cc + Cco (compartidos) hasta MAX_RECIPIENTS.
+ *  · Un solo correo: MAX_RECIPIENTS entre Para, Cc y Cco. */
+function recipientLimit(field: RecipientField3, counts: { to: number; cc: number; bcc: number }, individualOff: boolean): number {
+  if (field === "to") return individualOff ? Math.max(0, MAX_RECIPIENTS - counts.cc - counts.bcc) : MAX_BATCH_RECIPIENTS;
+  const other = field === "cc" ? counts.bcc : counts.cc;
+  const sharedWithTo = counts.to >= 2 && !individualOff ? 0 : counts.to;
+  return Math.max(0, MAX_RECIPIENTS - other - sharedWithTo);
+}
+
+function clipRecipients(
+  field: RecipientField3,
+  next: string[],
+  counts: { to: number; cc: number; bcc: number },
+  individualOff: boolean
+): { clipped: string[]; message: string } {
+  let limit = recipientLimit(field, counts, individualOff);
+  let clipped = next.slice(0, limit);
+  if (field === "to" && !individualOff && clipped.length < 2) {
+    // Un solo destinatario no se envía por separado: aplica el tope de un correo compartido.
+    limit = Math.max(0, MAX_RECIPIENTS - counts.cc - counts.bcc);
+    clipped = clipped.slice(0, limit);
+  }
+  if (clipped.length >= next.length) return { clipped, message: "" };
+  const individualActive = field === "to" ? !individualOff : counts.to >= 2 && !individualOff;
+  let message: string;
+  if (field === "to") {
+    message = individualOff
+      ? `Máximo ${MAX_RECIPIENTS} destinatarios en total (Para, Cc y Cco) en un solo correo. Activa “Enviar por separado a cada uno” para escribir hasta ${MAX_BATCH_RECIPIENTS} en Para.`
+      : clipped.length < 2
+        ? `Máximo ${MAX_RECIPIENTS} destinatarios en total (Para, Cc y Cco).`
+        : `Máximo ${MAX_BATCH_RECIPIENTS} destinatarios en Para con el envío por separado.`;
+  } else {
+    message = individualActive
+      ? `Máximo ${MAX_RECIPIENTS} destinatarios entre Cc y Cco (se copian en cada correo del envío por separado).`
+      : `Máximo ${MAX_RECIPIENTS} destinatarios en total (Para, Cc y Cco).`;
+  }
+  return { clipped, message };
+}
+
+interface BatchRow {
+  email: string;
+  firstName: string;
+  ok: boolean;
+  error: string;
+  scheduledFor: string | null;
+  record: OutboundEmailRecord | null;
+}
+
+/** Mezcla los resultados que devolvió el servidor en las filas que ya teníamos (por correo, sin importar mayúsculas).
+ *  Un destinatario que el servidor no mencionó cuenta como fallido, nunca como enviado. */
+function applyBatchResults(rows: BatchRow[], raw: unknown, requested: Set<string>): BatchRow[] {
+  const byEmail = new Map<string, Record<string, unknown>>();
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (item && typeof item === "object" && typeof (item as { email?: unknown }).email === "string") {
+        byEmail.set((item as { email: string }).email.trim().toLowerCase(), item as Record<string, unknown>);
+      }
+    }
+  }
+  return rows.map((row) => {
+    const key = row.email.toLowerCase();
+    if (!requested.has(key)) return row;
+    const res = byEmail.get(key);
+    if (!res) return { ...row, ok: false, error: "El servidor no confirmó este envío. Reintenta o revisa la Bandeja de salida." };
+    const record = res.record && typeof res.record === "object" ? (res.record as OutboundEmailRecord) : null;
+    if (res.ok === true) return { ...row, ok: true, error: "", record, scheduledFor: record?.scheduledFor ?? row.scheduledFor };
+    const message = typeof res.error === "string" && res.error.trim() ? res.error : "No se pudo enviar este correo.";
+    return { ...row, ok: false, error: message, record };
+  });
+}
+
 // ── Tipos públicos ─────────────────────────────────────────────────────────
 
 export interface ComposerPrefill {
@@ -304,7 +384,7 @@ interface UploadEntry {
   hint?: string;
 }
 
-type Phase = "idle" | "undo" | "sending" | "done";
+type Phase = "idle" | "undo" | "sending" | "done" | "result";
 type SaveState = "idle" | "saving" | "saved" | "error";
 type SendAction = { kind: "send" } | { kind: "schedule"; date: Date };
 type Dialog =
@@ -631,6 +711,16 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
   const [ctaLabel, setCtaLabel] = useState(() => initialDraft?.ctaLabel ?? "");
   const [ctaUrl, setCtaUrl] = useState(() => initialDraft?.ctaUrl ?? "");
   const [sendCopyToMe, setSendCopyToMe] = useState(false);
+  // Envío individual: con 2+ en Para arranca ENCENDIDO; este flag solo recuerda que el usuario lo apagó.
+  const [individualOff, setIndividualOff] = useState(false);
+  // Primer nombre escrito a mano por destinatario (correo en minúsculas → nombre). Sin entrada = el del directorio.
+  const [recipientNames, setRecipientNames] = useState<Record<string, string>>({});
+  // Correo (en minúsculas) al que pertenece el saludo global ("Saludo"): al pasar a envío por separado
+  // ese saludo se conserva para él en vez de perderse.
+  const [greetingOwner, setGreetingOwner] = useState<string | null>(() => {
+    const first = dedupeEmails(initialDraft?.to ?? prefill?.to ?? [])[0];
+    return first ? first.toLowerCase() : null;
+  });
   const [attachments, setAttachments] = useState<OutboundEmailAttachment[]>(() => initialDraft?.attachments ?? []);
   const [uploads, setUploads] = useState<UploadEntry[]>([]);
   const [attachNotes, setAttachNotes] = useState<string[]>([]);
@@ -644,7 +734,12 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [mobileView, setMobileView] = useState<"edit" | "preview">("edit");
-  const [done, setDone] = useState<{ kind: "send" | "schedule"; record: OutboundEmailRecord; text: string } | null>(null);
+  const [done, setDone] = useState<{ kind: "send" | "schedule"; record: OutboundEmailRecord | null; text: string; batch?: boolean } | null>(null);
+  // Envío individual: filas con el resultado por destinatario (panel de resultados).
+  const [batch, setBatch] = useState<{ kind: "send" | "schedule"; rows: BatchRow[] } | null>(null);
+  const [sendingBatch, setSendingBatch] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const [batchError, setBatchError] = useState("");
   const [dirty, setDirty] = useState(false);
   const [tick, setTick] = useState(0);
   const [saveState, setSaveState] = useState<SaveState>("idle");
@@ -660,6 +755,8 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const savedOnServerRef = useRef(false);
   const notifiedRef = useRef(false);
+  const retryingRef = useRef(false);
+  const batchReqRef = useRef<ComposeBatchRequest | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pendingHintRef = useRef<string | undefined>(undefined);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
@@ -765,6 +862,26 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
   }, [to, cc, bcc]);
   const autoGreetingRef = useRef<string | null>(null);
 
+  // ── Envío individual ──
+  const individual = to.length >= 2 && !individualOff;
+  const recipientNameFor = (email: string): string => {
+    const key = email.toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(recipientNames, key)) return recipientNames[key];
+    if (key === greetingOwner && greeting.trim()) return greeting.trim();
+    const known = brokerByEmail.get(key);
+    return known ? brokerFirstName(known.name) : "";
+  };
+  const previewGreeting = individual ? recipientNameFor(to[0]).trim() : greeting.trim();
+  const pickerCapacity: BrokerPickerCapacity = {
+    to: Math.max(0, recipientLimit("to", { to: to.length, cc: cc.length, bcc: bcc.length }, individualOff) - to.length),
+    cc: Math.max(0, recipientLimit("cc", { to: to.length, cc: cc.length, bcc: bcc.length }, individualOff) - cc.length),
+    bcc: Math.max(0, recipientLimit("bcc", { to: to.length, cc: cc.length, bcc: bcc.length }, individualOff) - bcc.length),
+    individualAllowed: !individualOff,
+    // Con Para vacío, elegir a UNO solo no activa el envío por separado: aplica el tope compartido.
+    toSingle:
+      !individualOff && to.length === 0 ? Math.max(0, recipientLimit("to", { to: 0, cc: cc.length, bcc: bcc.length }, true)) : undefined,
+  };
+
   // ── Recopilar destinatarios (incluye lo que quedó escrito sin confirmar) ──
   const collectRecipients = (): Recipients => {
     const invalid: string[] = [];
@@ -784,6 +901,23 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
     bcc: rec.bcc,
     sendCopyToMe: mode === "draft" ? undefined : sendCopyToMe,
     recipientFirstName: greeting.trim(),
+    recipientType,
+    subject: subject.trim(),
+    bodyText,
+    signature: signature.trim(),
+    ctaLabel: ctaLabel.trim() || null,
+    ctaUrl: ctaUrl.trim() || null,
+    attachments,
+    caseRef,
+    scheduledFor: scheduledFor ?? null,
+  });
+
+  const buildBatchRequest = (mode: "send" | "schedule", rec: Recipients, scheduledFor?: string): ComposeBatchRequest => ({
+    mode,
+    draftId,
+    recipients: rec.to.map((email) => ({ email, firstName: recipientNameFor(email).trim() })),
+    cc: rec.cc,
+    bcc: rec.bcc,
     recipientType,
     subject: subject.trim(),
     bodyText,
@@ -836,7 +970,7 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
     subject: subject.trim() || "(Sin asunto)",
     bodyText: bodyText.trim() || "Aquí aparecerá tu mensaje.",
     signature: signature.trim(),
-    recipientFirstName: greeting.trim(),
+    recipientFirstName: previewGreeting,
     attachmentNames: attachments.map((a) => a.fileName),
     ...(ctaValid ? { ctaLabel: ctaLabel.trim(), ctaUrl: ctaUrl.trim() } : {}),
   });
@@ -1076,13 +1210,22 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
     }
   };
 
+  // Cambia Para; si baja de 2 destinatarios, el envío por separado vuelve a su valor por defecto (encendido).
+  const setToList = (next: string[]) => {
+    setTo(next);
+    // El saludo global sigue siendo de quien ya estaba; con 0-1 destinatarios pasa al único que quede.
+    const wasSingle = to.length < 2;
+    setGreetingOwner((prev) =>
+      prev && next.some((e) => e.toLowerCase() === prev) ? prev : wasSingle && next.length > 0 ? next[0].toLowerCase() : null
+    );
+    if (next.length < 2) setIndividualOff(false);
+  };
+
   const applyRecipients = (field: "to" | "cc" | "bcc", next: string[]): string[] => {
-    const others = (field === "to" ? 0 : to.length) + (field === "cc" ? 0 : cc.length) + (field === "bcc" ? 0 : bcc.length);
-    const clipped = next.slice(0, Math.max(0, MAX_RECIPIENTS - others));
-    if (clipped.length < next.length) setFormError(`Máximo ${MAX_RECIPIENTS} destinatarios en total (Para, Cc y Cco).`);
-    else setFormError("");
+    const { clipped, message } = clipRecipients(field, next, { to: to.length, cc: cc.length, bcc: bcc.length }, individualOff);
+    setFormError(message);
     if (field === "to") {
-      setTo(clipped);
+      setToList(clipped);
       const before = new Set(to.map((e) => e.toLowerCase()));
       if (recipientType === "other" && clipped.some((e) => !before.has(e.toLowerCase()) && brokerByEmail.has(e.toLowerCase()))) {
         setRecipientType("broker");
@@ -1092,6 +1235,23 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
     else setBcc(clipped);
     touch();
     return clipped;
+  };
+
+  const setIndividualMode = (on: boolean) => {
+    if (!on && to.length + cc.length + bcc.length > MAX_RECIPIENTS) {
+      setFormError(
+        `Para enviar un solo correo el máximo es ${MAX_RECIPIENTS} destinatarios en total (ahora hay ${to.length + cc.length + bcc.length}). Quita algunos o deja activado el envío por separado.`
+      );
+      return;
+    }
+    setIndividualOff(!on);
+    setFormError("");
+    touch();
+  };
+
+  const setRecipientName = (email: string, value: string) => {
+    setRecipientNames((prev) => ({ ...prev, [email.toLowerCase()]: value }));
+    touch();
   };
 
   // Agrega brokers (del autocompletado o del selector) al campo elegido.
@@ -1107,15 +1267,16 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
   // Sin depender del directorio (puede no haber cargado): en un correo para brokers, cualquier
   // destinatario visible que no sea el remitente también cuenta.
   const myEmail = user?.email?.trim().toLowerCase() ?? "";
+  // Con el envío por separado, Para NO se comparte (cada correo lleva un solo destinatario): solo Cc queda a la vista.
   const visibleBrokerEmails = useMemo(() => {
-    const visible = dedupeEmails([...to, ...cc]);
+    const visible = individual ? dedupeEmails(cc) : dedupeEmails([...to, ...cc]);
     const exposed = visible.filter((email) => brokerByEmail.has(email) || (recipientType === "broker" && email !== myEmail));
     return exposed;
-  }, [to, cc, brokerByEmail, recipientType, myEmail]);
+  }, [individual, to, cc, brokerByEmail, recipientType, myEmail]);
   const moveBrokersToBcc = () => {
     const moving = new Set(visibleBrokerEmails);
-    const nextTo = to.filter((e) => !moving.has(e.toLowerCase()));
-    setTo(nextTo);
+    const nextTo = to.filter((e) => !moving.has(e.toLowerCase()) || individual);
+    setToList(nextTo);
     setCc(cc.filter((e) => !moving.has(e.toLowerCase())));
     setBcc(dedupeEmails([...bcc, ...visibleBrokerEmails]));
     setShowCcBcc(true);
@@ -1239,7 +1400,12 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
     };
     if (rec.invalid.length > 0) return fail(`"${rec.invalid[0]}" no parece un correo válido. Corrígelo o quítalo.`);
     if (rec.to.length === 0) return fail("Agrega al menos un destinatario en el campo Para.");
-    if (rec.to.length + rec.cc.length + rec.bcc.length > MAX_RECIPIENTS) return fail(`Máximo ${MAX_RECIPIENTS} destinatarios en total.`);
+    if (rec.to.length >= 2 && !individualOff) {
+      if (rec.to.length > MAX_BATCH_RECIPIENTS) return fail(`Máximo ${MAX_BATCH_RECIPIENTS} destinatarios en Para con el envío por separado (hay ${rec.to.length}). Quita algunos.`);
+      if (rec.cc.length + rec.bcc.length > MAX_RECIPIENTS) return fail(`Máximo ${MAX_RECIPIENTS} destinatarios entre Cc y Cco (hay ${rec.cc.length + rec.bcc.length}); se copian en cada correo.`);
+    } else if (rec.to.length + rec.cc.length + rec.bcc.length > MAX_RECIPIENTS) {
+      return fail(`Máximo ${MAX_RECIPIENTS} destinatarios en total (Para, Cc y Cco) en un solo correo. Quita algunos${rec.to.length >= 2 ? " o activa “Enviar por separado a cada uno”" : ""}.`);
+    }
     if (!subject.trim()) return fail("Escribe un asunto para el correo.");
     if (subject.trim().length > MAX_SUBJECT_LENGTH) return fail(`El asunto es muy largo (máximo ${MAX_SUBJECT_LENGTH} caracteres).`);
     if (!bodyText.trim()) return fail("Escribe el mensaje del correo.");
@@ -1281,6 +1447,81 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
     }
   };
 
+  // Cierra una tanda del envío individual: todo salió → confirmación; si no → panel de resultados.
+  const settleBatch = (kind: "send" | "schedule", rows: BatchRow[], req: ComposeBatchRequest) => {
+    setBatch({ kind, rows });
+    const okRows = rows.filter((r) => r.ok);
+    if (okRows.length > 0) invalidateBrokerDirectory(); // cambia "último contacto" de los brokers
+    if (okRows.length === rows.length) {
+      const record = okRows.find((r) => r.record)?.record ?? null;
+      const when = new Date(record?.scheduledFor || req.scheduledFor || Date.now());
+      const n = rows.length;
+      setDone({
+        kind,
+        record,
+        batch: true,
+        text:
+          kind === "schedule"
+            ? `Programado para el ${formatScheduleLong(when)}: ${n} correos individuales, uno por destinatario.`
+            : `Enviado por separado a ${n} destinatarios: cada uno recibió su propio correo con su saludo.`,
+      });
+      setPhase("done");
+    } else {
+      setBatchError("");
+      setPhase("result");
+    }
+  };
+
+  const batchErrorMessage = (err: unknown): string => {
+    // Sin respuesta (0 = se cortó la conexión) o error del servidor (408/5xx): el lote pudo haber
+    // avanzado antes de fallar, así que no se puede asegurar que no salió nada.
+    if (err instanceof EmailApiError && (err.status === 0 || err.status === 408 || err.status >= 500)) {
+      return "Se perdió la respuesta del servidor y algunos correos pueden haber salido. Revisa la Bandeja de salida; si vuelves a enviar, los que ya salieron no se duplican.";
+    }
+    return errorMessage(err);
+  };
+
+  const runBatch = async (req: ComposeBatchRequest, kind: "send" | "schedule") => {
+    if (!user) return;
+    setPhase("sending");
+    setSendingBatch(true);
+    setFormError("");
+    batchReqRef.current = req;
+    try {
+      const data = await enqueue(() => callEmailApi<Partial<ComposeBatchResponse>>(user, "/api/credit-repair/emails/batch", { method: "POST", body: req }));
+      const initial: BatchRow[] = req.recipients.map((r) => ({ email: r.email, firstName: r.firstName, ok: false, error: "", scheduledFor: req.scheduledFor ?? null, record: null }));
+      const rows = applyBatchResults(initial, data.results, new Set(req.recipients.map((r) => r.email.toLowerCase())));
+      settleBatch(kind, rows, req);
+    } catch (err) {
+      setPhase("idle");
+      setFormError(batchErrorMessage(err));
+    } finally {
+      setSendingBatch(false);
+    }
+  };
+
+  // Reintenta SOLO a los fallidos con el mismo draftId (el servidor es idempotente: no duplica los ya enviados).
+  const retryFailed = async () => {
+    const base = batchReqRef.current;
+    if (!user || !base || !batch || retryingRef.current || phaseRef.current !== "result") return;
+    const failedRows = batch.rows.filter((r) => !r.ok);
+    if (failedRows.length === 0) return;
+    retryingRef.current = true;
+    setRetrying(true);
+    setBatchError("");
+    const req: ComposeBatchRequest = { ...base, recipients: failedRows.map((r) => ({ email: r.email, firstName: r.firstName })) };
+    try {
+      const data = await enqueue(() => callEmailApi<Partial<ComposeBatchResponse>>(user, "/api/credit-repair/emails/batch", { method: "POST", body: req }));
+      const rows = applyBatchResults(batch.rows, data.results, new Set(failedRows.map((r) => r.email.toLowerCase())));
+      settleBatch(batch.kind, rows, base);
+    } catch (err) {
+      setBatchError(batchErrorMessage(err));
+    } finally {
+      retryingRef.current = false;
+      setRetrying(false);
+    }
+  };
+
   const startAction = (action: SendAction) => {
     if (phaseRef.current !== "idle") return; // evita doble envío
     const rec = validate();
@@ -1298,7 +1539,7 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
     const recipients = rec ?? validate();
     if (!recipients) return;
     // Lo que quedó escrito sin confirmar pasa a ser chip.
-    setTo(recipients.to);
+    setToList(recipients.to);
     setCc(recipients.cc);
     setBcc(recipients.bcc);
     setToInput("");
@@ -1307,16 +1548,28 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
     setDialog(null);
     setScheduleOpen(false);
 
+    // Envío individual: 2+ en Para y el usuario no lo apagó → un correo por destinatario.
+    const batchMode = recipients.to.length >= 2 && !individualOff;
+
     if (action.kind === "schedule") {
-      void runRequest(buildRequest("schedule", recipients, action.date.toISOString()), "schedule");
+      if (batchMode) void runBatch(buildBatchRequest("schedule", recipients, action.date.toISOString()), "schedule");
+      else void runRequest(buildRequest("schedule", recipients, action.date.toISOString()), "schedule");
       return;
     }
     // Enviar ahora: ventana de 8 s para deshacer antes de llamar a la API.
-    const req = buildRequest("send", recipients);
+    const launch = batchMode
+      ? (() => {
+          const batchReq = buildBatchRequest("send", recipients);
+          return () => void runBatch(batchReq, "send");
+        })()
+      : (() => {
+          const req = buildRequest("send", recipients);
+          return () => void runRequest(req, "send");
+        })();
     setPhase("undo");
     undoTimerRef.current = setTimeout(() => {
       undoTimerRef.current = null;
-      void runRequest(req, "send");
+      launch();
     }, UNDO_MS);
   };
 
@@ -1332,10 +1585,29 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
   const finish = useCallback(() => {
     if (done && !notifiedRef.current) {
       notifiedRef.current = true;
-      onSent(done.record);
+      if (done.record) onSent(done.record);
     }
     onClose();
   }, [done, onSent, onClose]);
+
+  // Cerrar el panel de resultados (envío individual con fallos): avisa al padre si al menos uno salió.
+  const closeResult = () => {
+    if (retryingRef.current) return;
+    const firstOk = batch?.rows.find((r) => r.ok && r.record)?.record ?? null;
+    if (firstOk && !notifiedRef.current) {
+      notifiedRef.current = true;
+      onSent(firstOk);
+    }
+    onClose();
+  };
+
+  // Nadie recibió el correo: volver al formulario con todo intacto (el mismo borrador y adjuntos).
+  const backToEditing = () => {
+    if (retryingRef.current) return;
+    setBatch(null);
+    setBatchError("");
+    setPhase("idle");
+  };
 
   const finishRef = useRef(finish);
   useEffect(() => {
@@ -1349,6 +1621,10 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
 
   const requestClose = () => {
     if (phase === "undo" || phase === "sending") return;
+    if (phase === "result") {
+      closeResult();
+      return;
+    }
     if (phase === "done") {
       finish();
       return;
@@ -1378,7 +1654,8 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
         const req = needsSaveFirst ? buildRef.current!("draft", collectRef.current!()) : null;
         if (savedOnServerRef.current || req) {
           void enqueue(async () => {
-            if (req) await callEmailApi(user, draftUrl, { method: "POST", body: req });
+            // Si el guardado falla (p. ej. un borrador que el servidor rechaza) igual se intenta borrar.
+            if (req) await callEmailApi(user, draftUrl, { method: "POST", body: req }).catch(() => undefined);
             await callEmailApi(user, itemUrl, { method: "DELETE" });
           }).catch(() => undefined);
         }
@@ -1436,7 +1713,7 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
             ? "Cambios sin guardar"
             : "";
 
-  const previewRecipients = to.length > 0 ? to.join(", ") : "—";
+  const previewRecipients = to.length === 0 ? "—" : individual ? `${to[0]} y ${to.length - 1} más (un correo para cada uno)` : to.join(", ");
 
   return (
     <div
@@ -1509,12 +1786,13 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
                   <label htmlFor={fid("greeting")} className={LABEL_CLASS}>Saludo (“Hola …”)</label>
                   <input
                     id={fid("greeting")}
-                    value={greeting}
+                    value={individual ? "" : greeting}
+                    disabled={individual}
                     onChange={(e) => {
                       setGreetingOverride(e.target.value);
                       touch();
                     }}
-                    placeholder="Primer nombre de quien recibe"
+                    placeholder={individual ? "Cada destinatario lleva su propio saludo (ver Destinatarios)" : "Primer nombre de quien recibe"}
                     className={INPUT_CLASS}
                   />
                 </div>
@@ -1538,13 +1816,69 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
                     <BrokerPicker
                       directory={directory}
                       used={usedEmails}
-                      remaining={Math.max(0, MAX_RECIPIENTS - to.length - cc.length - bcc.length)}
+                      capacity={pickerCapacity}
                       disabled={locked}
                       portalRef={panelRef}
                       onAdd={addBrokers}
                     />
                   }
                 />
+                {to.length >= 2 && (
+                  <div className={`rounded-xl border px-3 py-2.5 ${individual ? "border-rose-500/40 bg-rose-500/10" : "border-gray-800 bg-[#05101F]"}`}>
+                    <div className="flex items-start gap-3">
+                      <button
+                        type="button"
+                        role="switch"
+                        id={fid("individual")}
+                        aria-checked={individual}
+                        onClick={() => setIndividualMode(!individual)}
+                        className={`relative mt-0.5 h-5 w-9 shrink-0 rounded-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-400 ${individual ? "bg-rose-500" : "bg-gray-700"}`}
+                      >
+                        <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all ${individual ? "left-[18px]" : "left-0.5"}`} />
+                      </button>
+                      <div className="min-w-0">
+                        <label htmlFor={fid("individual")} className="text-xs font-bold text-white cursor-pointer">
+                          Enviar por separado a cada uno <span className="font-normal text-gray-300">(cada quien recibe su propio correo con su saludo)</span>
+                        </label>
+                        <p className="text-[11px] text-gray-400 mt-0.5">
+                          {individual
+                            ? `Se envían ${to.length} correos distintos: nadie ve los correos de los demás. Cc y Cco se copian en cada uno. Hasta ${MAX_BATCH_RECIPIENTS} en Para.`
+                            : `Se enviará un solo correo y todos verán los correos de los demás (máx. ${MAX_RECIPIENTS} en total).`}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                )}
+                {individual && (
+                  <div className="rounded-xl border border-gray-800 bg-[#05101F]">
+                    <p className="px-3 pt-2.5 pb-1 text-[10px] uppercase font-bold text-gray-400">
+                      Destinatarios ({to.length}) <span className="normal-case font-normal text-gray-500">· escribe el primer nombre para el saludo</span>
+                    </p>
+                    <ul className="max-h-56 overflow-y-auto divide-y divide-gray-800/70 px-3 pb-1">
+                      {to.map((email) => {
+                        const known = brokerByEmail.get(email.toLowerCase());
+                        const name = recipientNameFor(email).trim();
+                        return (
+                          <li key={email} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5">
+                            <div className="min-w-0 flex-1 basis-48">
+                              {known && known.name.toLowerCase() !== email ? <p className="text-[11px] font-bold text-white truncate">{known.name}</p> : null}
+                              <p className="text-[11px] text-gray-400 truncate" title={email}>{email}</p>
+                            </div>
+                            <input
+                              value={recipientNameFor(email)}
+                              onChange={(e) => setRecipientName(email, e.target.value)}
+                              maxLength={40}
+                              placeholder="Primer nombre"
+                              aria-label={`Primer nombre para saludar a ${email}`}
+                              className="w-32 bg-[#0A182D] border border-gray-800 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-rose-500/50 disabled:opacity-60"
+                            />
+                            <span className={`w-28 text-[11px] truncate ${name ? "text-rose-200" : "text-gray-500"}`}>{name ? `Hola ${name},` : "Hola,"}</span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                )}
                 {!showCcBcc ? (
                   <button type="button" onClick={() => setShowCcBcc(true)} className="text-[11px] font-bold text-rose-400 hover:text-rose-300">
                     + Cc / Cco
@@ -1577,10 +1911,12 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
                     />
                   </>
                 )}
-                {visibleBrokerEmails.length >= 2 && (
+                {visibleBrokerEmails.length >= (individual ? 1 : 2) && (
                   <div role="status" className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
                     <AlertTriangle size={14} className="shrink-0 text-amber-400" />
-                    <span className="flex-1 min-w-[200px]">Verán los correos de los demás. Usa Cco para mantenerlos privados.</span>
+                    <span className="flex-1 min-w-[200px]">
+                      {individual ? "Cada destinatario de Para verá los correos que pongas en Cc. Usa Cco para mantenerlos privados." : "Verán los correos de los demás. Usa Cco para mantenerlos privados."}
+                    </span>
                     <button type="button" onClick={moveBrokersToBcc} className="font-bold text-amber-300 hover:text-white underline underline-offset-2 whitespace-nowrap">
                       Mover a Cco
                     </button>
@@ -1930,10 +2266,21 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
               </div>
 
               {/* Copia para mí */}
-              <label className="flex items-center gap-2 text-xs text-gray-300 cursor-pointer w-fit">
-                <input type="checkbox" checked={sendCopyToMe} onChange={(e) => setSendCopyToMe(e.target.checked)} className="accent-rose-500" />
-                Enviarme una copia
-              </label>
+              <div>
+                <label className={`flex items-center gap-2 text-xs w-fit ${individual ? "text-gray-500 cursor-not-allowed" : "text-gray-300 cursor-pointer"}`}>
+                  <input
+                    type="checkbox"
+                    checked={individual ? false : sendCopyToMe}
+                    disabled={individual}
+                    onChange={(e) => setSendCopyToMe(e.target.checked)}
+                    className="accent-rose-500"
+                  />
+                  Enviarme una copia
+                </label>
+                {individual && (
+                  <p className="text-[11px] text-gray-500 mt-1">No disponible con el envío por separado: recibirías una copia por cada destinatario.</p>
+                )}
+              </div>
             </fieldset>
           </div>
 
@@ -1954,6 +2301,7 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
                 <span className="text-gray-400">Para:</span> {previewRecipients}
               </p>
               <p className="text-[11px] text-gray-300 truncate font-bold">{subject.trim() || "(Sin asunto)"}</p>
+              {individual && <p className="text-[10px] text-rose-300 mt-0.5">Vista previa con el saludo del primer destinatario</p>}
             </div>
             <div className="flex-1 min-h-0 p-3">
               {previewHtml ? (
@@ -2041,7 +2389,7 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
             <div className="flex items-center justify-between gap-4 px-4 py-3">
               <span className="flex items-center gap-2 text-xs font-bold text-white">
                 <Loader2 size={14} className="animate-spin text-rose-400" />
-                {phase === "undo" ? "Enviando…" : "Procesando…"}
+                {phase === "undo" ? "Enviando…" : sendingBatch ? "Enviando un correo a cada destinatario…" : "Procesando…"}
               </span>
               {phase === "undo" && (
                 <button type="button" onClick={undoSend} className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 rounded-lg text-xs font-extrabold">
@@ -2130,13 +2478,28 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
           </div>
         )}
 
+        {/* Resultado del envío individual (con fallos) */}
+        {phase === "result" && batch && (
+          <BatchResultPanel
+            kind={batch.kind}
+            items={batch.rows.map((r) => ({ email: r.email, firstName: r.firstName, ok: r.ok, error: r.error, scheduledFor: r.scheduledFor }))}
+            retrying={retrying}
+            error={batchError}
+            onRetry={() => void retryFailed()}
+            onClose={closeResult}
+            onEdit={batch.rows.every((r) => !r.ok) ? backToEditing : undefined}
+          />
+        )}
+
         {/* Confirmación final */}
         {phase === "done" && done && (
           <div className="absolute inset-0 z-50 bg-[#0A182D] flex flex-col items-center justify-center gap-3 p-6 text-center">
             <div className="w-14 h-14 rounded-full bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
               <CheckCircle2 size={28} />
             </div>
-            <h4 className="text-lg font-extrabold text-white">{done.kind === "schedule" ? "Envío programado" : "Correo enviado"}</h4>
+            <h4 className="text-lg font-extrabold text-white">
+              {done.batch ? (done.kind === "schedule" ? "Envíos programados" : "Correos enviados") : done.kind === "schedule" ? "Envío programado" : "Correo enviado"}
+            </h4>
             <p className="text-sm text-gray-300 max-w-md">{done.text}</p>
             {done.kind === "schedule" && <p className="text-xs text-gray-500 max-w-md">Puedes verlo, reprogramarlo o cancelarlo desde la Bandeja de salida hasta el momento del envío.</p>}
             <button type="button" onClick={finish} className="mt-2 px-5 py-2.5 bg-rose-500 hover:bg-rose-400 text-black font-extrabold rounded-xl text-xs">

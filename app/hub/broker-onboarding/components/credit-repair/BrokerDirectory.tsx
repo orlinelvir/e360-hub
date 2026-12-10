@@ -17,7 +17,7 @@ import {
   X
 } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
-import { MAX_RECIPIENTS } from "@/lib/credit-repair/email-types";
+import { MAX_BATCH_RECIPIENTS } from "@/lib/credit-repair/email-types";
 import type { BrokerDirectoryEntry } from "@/lib/credit-repair/broker-directory-types";
 import { BROKER_SORT_OPTIONS, formatLastContact, searchAndSortBrokers, type BrokerSortKey } from "./broker-search";
 import { useBrokerDirectory } from "./use-broker-directory";
@@ -235,7 +235,7 @@ export default function BrokerDirectory({ refreshKey = 0, onCompose }: BrokerDir
   const visible = results.slice(0, limit);
 
   const selectedBrokers = useMemo(() => brokers.filter((b) => selected.has(b.uid)), [brokers, selected]);
-  const atCap = selectedBrokers.length >= MAX_RECIPIENTS;
+  const atCap = selectedBrokers.length >= MAX_BATCH_RECIPIENTS;
 
   const toggle = useCallback(
     (b: BrokerDirectoryEntry) => {
@@ -245,7 +245,7 @@ export default function BrokerDirectory({ refreshKey = 0, onCompose }: BrokerDir
         if (next.has(b.uid)) {
           next.delete(b.uid);
           setCapNotice(false);
-        } else if (next.size >= MAX_RECIPIENTS) {
+        } else if (next.size >= MAX_BATCH_RECIPIENTS) {
           setCapNotice(true);
         } else {
           next.add(b.uid);
@@ -444,7 +444,7 @@ export default function BrokerDirectory({ refreshKey = 0, onCompose }: BrokerDir
                   disabled={noEmail || blocked}
                   onChange={() => toggle(b)}
                   aria-label={`Seleccionar a ${b.name}`}
-                  title={noEmail ? "Este broker no tiene correo registrado" : blocked ? `Máximo ${MAX_RECIPIENTS} destinatarios` : undefined}
+                  title={noEmail ? "Este broker no tiene correo registrado" : blocked ? `Máximo ${MAX_BATCH_RECIPIENTS} destinatarios` : undefined}
                   className="h-4 w-4 shrink-0 accent-rose-500 disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/60"
                 />
 
@@ -561,11 +561,11 @@ export default function BrokerDirectory({ refreshKey = 0, onCompose }: BrokerDir
                 {selectedBrokers.length} seleccionado{selectedBrokers.length === 1 ? "" : "s"}
               </span>
               {(atCap || capNotice) && (
-                <span className="block text-amber-300 mt-0.5">Máximo {MAX_RECIPIENTS} destinatarios por correo.</span>
+                <span className="block text-amber-300 mt-0.5">Máximo {MAX_BATCH_RECIPIENTS} destinatarios por envío.</span>
               )}
               {selectedBrokers.length > 1 && !atCap && !capNotice && (
                 <span className="block text-gray-400 mt-0.5">
-                  Verán las direcciones de los demás; en el Redactor puedes ponerlos en Cco.
+                  Se enviará un correo individual a cada uno; nadie verá las direcciones de los demás.
                 </span>
               )}
             </div>

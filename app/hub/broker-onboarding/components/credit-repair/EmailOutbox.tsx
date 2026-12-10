@@ -22,6 +22,7 @@ import {
   Pencil,
   Copy,
   Trash2,
+  Users,
   Paperclip,
   ExternalLink,
   X,
@@ -103,6 +104,19 @@ function badgeFor(r: OutboundEmailRecord): { label: string; className: string } 
     default:
       return { label: "Enviado", className: cyan };
   }
+}
+
+const BATCH_CHIP_TITLE = "Se envió por separado a cada destinatario";
+
+function BatchChip() {
+  return (
+    <span
+      title={BATCH_CHIP_TITLE}
+      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-rose-500/30 bg-rose-500/10 text-rose-300 text-[10px] font-bold"
+    >
+      <Users size={10} /> Envío individual
+    </span>
+  );
 }
 
 function safeDate(iso: string | null | undefined): Date | null {
@@ -320,6 +334,13 @@ export default function EmailOutbox({ refreshKey = 0, filterCase, onEditDraft, o
     const c: Record<Bucket, number> = { scheduled: 0, sent: 0, draft: 0, problems: 0 };
     for (const r of emails || []) c[bucketOf(r)] += 1;
     return c;
+  }, [emails]);
+
+  // Cuántos correos cargados comparten cada batchId (solo los visibles en la lista; no es el total del envío).
+  const batchSizes = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const r of emails || []) if (r.batchId) m.set(r.batchId, (m.get(r.batchId) || 0) + 1);
+    return m;
   }, [emails]);
 
   const visible = useMemo(() => {
@@ -540,7 +561,10 @@ export default function EmailOutbox({ refreshKey = 0, filterCase, onEditDraft, o
                   </div>
                   <span className={`px-2.5 py-1 rounded-full border text-[10px] font-extrabold uppercase tracking-wider shrink-0 ${badge.className}`}>{badge.label}</span>
                 </div>
-                <p className="text-[11px] text-gray-500">{timeLine(r, now)}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-[11px] text-gray-500">{timeLine(r, now)}</p>
+                  {r.batchId && <BatchChip />}
+                </div>
                 {r.error && r.status !== "sent" && <p className="text-[11px] text-red-300 bg-red-500/5 border border-red-500/20 rounded-lg px-2.5 py-1.5">{r.error}</p>}
                 {renderAttachments(r)}
                 <div className="pt-2 border-t border-gray-800/60">{renderActions(r)}</div>
@@ -615,6 +639,12 @@ export default function EmailOutbox({ refreshKey = 0, filterCase, onEditDraft, o
                 <span className={`inline-block px-2.5 py-1 rounded-full border text-[10px] font-extrabold uppercase tracking-wider mb-2 ${badgeFor(detail).className}`}>{badgeFor(detail).label}</span>
                 <h3 className="text-lg font-extrabold text-white break-words">{detail.subject || "(Sin asunto)"}</h3>
                 <p className="text-[11px] text-gray-500 mt-1">{timeLine(detail, now)}</p>
+                {detail.batchId && (
+                  <p className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-gray-400">
+                    <BatchChip />
+                    {(batchSizes.get(detail.batchId) || 0) > 1 && <span>{batchSizes.get(detail.batchId)} correos de este envío en la lista</span>}
+                  </p>
+                )}
               </div>
               <button type="button" onClick={() => setDetail(null)} aria-label="Cerrar" className="p-2 rounded-xl bg-gray-800 hover:bg-gray-700 text-gray-400 hover:text-white shrink-0">
                 <X size={18} />

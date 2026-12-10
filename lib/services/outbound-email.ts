@@ -10,6 +10,7 @@ import {
   EMAIL_ATTACHMENT_STORAGE_PREFIX,
   MAX_ATTACHMENTS,
   MAX_ATTACHMENT_BYTES,
+  MAX_BATCH_RECIPIENTS,
   MAX_BODY_LENGTH,
   MAX_RECIPIENTS,
   MAX_SCHEDULE_DAYS,
@@ -17,6 +18,7 @@ import {
   MAX_TOTAL_ATTACHMENT_BYTES,
   MIN_SCHEDULE_LEAD_MS,
   isValidEmail,
+  type BatchRecipient,
   type OutboundCaseRef,
   type OutboundEmailAttachment,
   type OutboundEmailRecord,
@@ -34,6 +36,7 @@ const MAX_SIGNATURE_LENGTH = 1000;
 const MAX_CTA_LABEL_LENGTH = 60;
 const MAX_CTA_URL_LENGTH = 2000;
 const MAX_FIRST_NAME_LENGTH = 80;
+const MAX_BATCH_FIRST_NAME_LENGTH = 60;
 const MAX_EMAIL_LENGTH = 254;
 const MAX_FILE_NAME_LENGTH = 200;
 // Un poco menos de 30 días: el reloj de Resend corre unos segundos después del
@@ -176,11 +179,11 @@ function singleLine(value: unknown, label: string, maxLen: number): string {
   return s;
 }
 
-function normalizeEmailList(value: unknown, label: string, strict: boolean): string[] {
+function normalizeEmailList(value: unknown, label: string, strict: boolean, max: number = MAX_RECIPIENTS): string[] {
   if (value === undefined || value === null) return [];
   if (!Array.isArray(value)) throw new EmailValidationError(`${label} no es válido.`);
   const raw = value.map((v) => asString(v).trim()).filter(Boolean);
-  if (raw.length > MAX_RECIPIENTS) throw new EmailValidationError(`${label}: máximo ${MAX_RECIPIENTS} destinatarios.`);
+  if (raw.length > max) throw new EmailValidationError(`${label}: máximo ${max} destinatarios.`);
   const seen = new Set<string>();
   const out: string[] = [];
   for (const email of raw) {
@@ -284,6 +287,40 @@ export function validateDraftId(value: unknown): string {
   return id;
 }
 
+/** Campos de contenido compartidos por el envío individual y el batch (mismo orden de validación de siempre). */
+function normalizeMessageContent(b: Record<string, unknown>, strict: boolean) {
+  const subject = singleLine(b.subject, "El asunto", MAX_SUBJECT_LENGTH);
+  const recipientFirstName = singleLine(b.recipientFirstName, "El nombre del destinatario", MAX_FIRST_NAME_LENGTH);
+  const bodyText = asString(b.bodyText).replace(/\u0000/g, "").trim();
+  if (bodyText.length > MAX_BODY_LENGTH) throw new EmailValidationError(`El mensaje no puede superar ${MAX_BODY_LENGTH} caracteres.`);
+  const signature = asString(b.signature).replace(/\u0000/g, "").trim();
+  if (signature.length > MAX_SIGNATURE_LENGTH) throw new EmailValidationError(`La firma no puede superar ${MAX_SIGNATURE_LENGTH} caracteres.`);
+
+  if (strict) {
+    if (!subject) throw new EmailValidationError("Escribe el asunto del correo.");
+    if (!bodyText) throw new EmailValidationError("Escribe el mensaje del correo.");
+    if (/\[(?:suspicious link removed|link removed|enlace(?: sospechoso)? eliminado|link eliminado|url removed)\]/i.test(bodyText)) {
+      throw new EmailValidationError("El mensaje todavía dice “[suspicious link removed]” (Gemini borró un enlace). Pega el enlace real o usa un botón.");
+    }
+  }
+
+  let ctaUrl: string | null = asString(b.ctaUrl).trim() || null;
+  let ctaLabel: string | null = singleLine(b.ctaLabel, "El texto del botón", MAX_CTA_LABEL_LENGTH) || null;
+  if (ctaUrl) {
+    if (ctaUrl.length > MAX_CTA_URL_LENGTH) throw new EmailValidationError("El enlace del botón es demasiado largo.");
+    if (strict && !isSafeHttpsUrl(ctaUrl)) throw new EmailValidationError("El enlace del botón debe ser una dirección válida que empiece con https://");
+  } else {
+    ctaLabel = null;
+  }
+  if (!ctaUrl) ctaUrl = null;
+
+  return { subject, recipientFirstName, bodyText, signature, ctaLabel, ctaUrl };
+}
+
+function normalizeRecipientType(value: unknown): OutboundRecipientType {
+  return value === "broker" || value === "client_direct" || value === "self" ? value : "other";
+}
+
 export interface NormalizedCompose {
   mode: "send" | "schedule" | "draft";
   draftId: string;
@@ -313,7 +350,9 @@ export function normalizeComposeRequest(body: unknown, actor: EmailActor): Norma
   const strict = mode !== "draft";
   const draftId = validateDraftId(b.draftId);
 
-  const to = normalizeEmailList(b.to, "Para", strict);
+  // Un borrador puede guardar hasta MAX_BATCH_RECIPIENTS en Para (el redactor los enviaría por separado);
+  // enviar/programar un solo correo compartido sigue limitado a MAX_RECIPIENTS.
+  const to = normalizeEmailList(b.to, "Para", strict, strict ? MAX_RECIPIENTS : MAX_BATCH_RECIPIENTS);
   let cc = normalizeEmailList(b.cc, "CC", strict);
   let bcc = normalizeEmailList(b.bcc, "CCO", strict);
   if (strict && to.length === 0) throw new EmailValidationError("Agrega al menos un destinatario.");
@@ -335,33 +374,8 @@ export function normalizeComposeRequest(body: unknown, actor: EmailActor): Norma
   }
   if (!replyTo && actor.email) replyTo = actor.email;
 
-  const subject = singleLine(b.subject, "El asunto", MAX_SUBJECT_LENGTH);
-  const recipientFirstName = singleLine(b.recipientFirstName, "El nombre del destinatario", MAX_FIRST_NAME_LENGTH);
-  const bodyText = asString(b.bodyText).replace(/\u0000/g, "").trim();
-  if (bodyText.length > MAX_BODY_LENGTH) throw new EmailValidationError(`El mensaje no puede superar ${MAX_BODY_LENGTH} caracteres.`);
-  const signature = asString(b.signature).replace(/\u0000/g, "").trim();
-  if (signature.length > MAX_SIGNATURE_LENGTH) throw new EmailValidationError(`La firma no puede superar ${MAX_SIGNATURE_LENGTH} caracteres.`);
-
-  if (strict) {
-    if (!subject) throw new EmailValidationError("Escribe el asunto del correo.");
-    if (!bodyText) throw new EmailValidationError("Escribe el mensaje del correo.");
-    if (/\[(?:suspicious link removed|link removed|enlace(?: sospechoso)? eliminado|link eliminado|url removed)\]/i.test(bodyText)) {
-      throw new EmailValidationError("El mensaje todavía dice “[suspicious link removed]” (Gemini borró un enlace). Pega el enlace real o usa un botón.");
-    }
-  }
-
-  let ctaUrl: string | null = asString(b.ctaUrl).trim() || null;
-  let ctaLabel: string | null = singleLine(b.ctaLabel, "El texto del botón", MAX_CTA_LABEL_LENGTH) || null;
-  if (ctaUrl) {
-    if (ctaUrl.length > MAX_CTA_URL_LENGTH) throw new EmailValidationError("El enlace del botón es demasiado largo.");
-    if (strict && !isSafeHttpsUrl(ctaUrl)) throw new EmailValidationError("El enlace del botón debe ser una dirección válida que empiece con https://");
-  } else {
-    ctaLabel = null;
-  }
-  if (!ctaUrl) ctaUrl = null;
-
-  const recipientType: OutboundRecipientType =
-    b.recipientType === "broker" || b.recipientType === "client_direct" || b.recipientType === "self" ? b.recipientType : "other";
+  const { subject, recipientFirstName, bodyText, signature, ctaLabel, ctaUrl } = normalizeMessageContent(b, strict);
+  const recipientType = normalizeRecipientType(b.recipientType);
 
   const attachments = normalizeAttachments(b.attachments, actor.uid, draftId);
   const caseRef = normalizeCaseRef(b.caseRef);
@@ -373,6 +387,93 @@ export function normalizeComposeRequest(body: unknown, actor: EmailActor): Norma
     mode, draftId, to, cc, bcc, replyTo, recipientFirstName, recipientType, subject, bodyText, signature,
     ctaLabel, ctaUrl, attachments, caseRef, scheduledFor,
   };
+}
+
+// ── Envío individual a varios destinatarios (batch) ────────────────────────
+
+export interface NormalizedBatch {
+  mode: "send" | "schedule";
+  draftId: string;
+  /** Únicos (sin distinguir mayúsculas), con el correo en minúsculas. */
+  recipients: BatchRecipient[];
+  /** Se aplican a cada correo. Nunca incluyen a un destinatario del lote (se descartan al normalizar). */
+  cc: string[];
+  bcc: string[];
+  replyTo: string | null;
+  recipientType: OutboundRecipientType;
+  subject: string;
+  bodyText: string;
+  signature: string;
+  ctaLabel: string | null;
+  ctaUrl: string | null;
+  attachments: OutboundEmailAttachment[];
+  caseRef: OutboundCaseRef | null;
+  scheduledFor: string | null;
+}
+
+/**
+ * Valida y normaliza el cuerpo de POST /api/credit-repair/emails/batch. Lanza EmailValidationError.
+ * Decisión: si un destinatario también aparece en CC/CCO, NO se rechaza; se descarta de CC/CCO en TODOS los
+ * correos (ya recibe el suyo en "Para"), para que su dirección nunca sea visible para los demás ni reciba copias ajenas.
+ */
+export function normalizeBatchRequest(body: unknown, actor: EmailActor): NormalizedBatch {
+  if (!body || typeof body !== "object") throw new EmailValidationError("Solicitud no válida.");
+  const b = body as Record<string, unknown>;
+
+  const mode = b.mode;
+  if (mode !== "send" && mode !== "schedule") throw new EmailValidationError("Modo de envío no válido.");
+  const draftId = validateDraftId(b.draftId);
+
+  if (!Array.isArray(b.recipients)) throw new EmailValidationError("Agrega al menos un destinatario.");
+  if (b.recipients.length > MAX_BATCH_RECIPIENTS * 4) throw new EmailValidationError(`Máximo ${MAX_BATCH_RECIPIENTS} destinatarios por envío individual.`);
+  const seen = new Set<string>();
+  const recipients: BatchRecipient[] = [];
+  for (const item of b.recipients) {
+    if (!item || typeof item !== "object") throw new EmailValidationError("Un destinatario no es válido.");
+    const r = item as Record<string, unknown>;
+    const rawEmail = asString(r.email).trim();
+    if (!rawEmail) throw new EmailValidationError("Un destinatario no tiene correo.");
+    const email = normalizeEmailList([rawEmail], "Destinatario", true)[0].toLowerCase();
+    const firstName = singleLine(r.firstName, "El nombre del destinatario", MAX_BATCH_FIRST_NAME_LENGTH);
+    if (seen.has(email)) continue;
+    seen.add(email);
+    recipients.push({ email, firstName });
+  }
+  if (recipients.length === 0) throw new EmailValidationError("Agrega al menos un destinatario.");
+  if (recipients.length > MAX_BATCH_RECIPIENTS) {
+    throw new EmailValidationError(`Máximo ${MAX_BATCH_RECIPIENTS} destinatarios por envío individual.`);
+  }
+
+  const recipientKeys = new Set(recipients.map((r) => r.email));
+  const cc = normalizeEmailList(b.cc, "CC", true).filter((e) => !recipientKeys.has(e.toLowerCase()));
+  const bccRaw = normalizeEmailList(b.bcc, "CCO", true).filter((e) => !recipientKeys.has(e.toLowerCase()));
+  // Sin repetidos entre CC y CCO (CC manda), igual que en el envío normal.
+  const ccKeys = new Set(cc.map((e) => e.toLowerCase()));
+  const bcc = bccRaw.filter((e) => !ccKeys.has(e.toLowerCase()));
+
+  // Responder a: el remitente (igual que el envío normal), para que las respuestas lleguen al staff.
+  const replyTo = actor.email || null;
+
+  // recipientFirstName no existe en el batch (cada destinatario trae el suyo): se ignora aquí.
+  const { subject, bodyText, signature, ctaLabel, ctaUrl } = normalizeMessageContent({ ...b, recipientFirstName: "" }, true);
+  const recipientType = normalizeRecipientType(b.recipientType);
+  const attachments = normalizeAttachments(b.attachments, actor.uid, draftId);
+  const caseRef = normalizeCaseRef(b.caseRef);
+  const scheduledFor = mode === "schedule" ? validateScheduledFor(b.scheduledFor) : null;
+
+  return { mode, draftId, recipients, cc, bcc, replyTo, recipientType, subject, bodyText, signature, ctaLabel, ctaUrl, attachments, caseRef, scheduledFor };
+}
+
+/**
+ * Id determinista del registro de un destinatario: {draftId}-{12 hex de sha256(correo en minúsculas)}.
+ * Cabe en 64 caracteres y cumple DRAFT_ID_RE; si el draftId es muy largo se recorta (el hash incluye
+ * entonces el draftId completo para no mezclar lotes distintos).
+ */
+export function batchRecordId(draftId: string, email: string): string {
+  const e = email.trim().toLowerCase();
+  const long = draftId.length > 51;
+  const hash = createHash("sha256").update(long ? `${draftId}\u0001${e}` : e).digest("hex").slice(0, 12);
+  return `${long ? draftId.slice(0, 51) : draftId}-${hash}`;
 }
 
 // ── Adjuntos (Storage) ─────────────────────────────────────────────────────
@@ -496,6 +597,35 @@ export async function pruneDraftFolder(uid: string, draftId: string, keep: strin
   }
 }
 
+/**
+ * Copia (en Storage, sin descargar) los adjuntos verificados de la carpeta del borrador a la carpeta
+ * propia del registro (outbound-emails/{uid}/{recordId}/{mismo nombre}). Así cada correo del batch es
+ * autónomo: cancelarlo o borrarlo solo toca su carpeta. Idempotente (omite los que ya existen).
+ * Lanza si alguna copia falla.
+ */
+export async function copyAttachmentsToRecordFolder(
+  attachments: OutboundEmailAttachment[],
+  uid: string,
+  draftId: string,
+  recordId: string
+): Promise<OutboundEmailAttachment[]> {
+  if (attachments.length === 0) return [];
+  if (!adminStorage) throw new Error("Storage no disponible");
+  const bucket = adminStorage.bucket();
+  const srcPrefix = storagePrefixFor(uid, draftId);
+  const destPrefix = storagePrefixFor(uid, recordId);
+  return Promise.all(
+    attachments.map(async (a) => {
+      if (!isOwnedStoragePath(a.storagePath, uid, draftId)) throw new Error("Ruta de adjunto no permitida");
+      const dest = destPrefix + a.storagePath.slice(srcPrefix.length);
+      const destFile = bucket.file(dest);
+      const [exists] = await destFile.exists();
+      if (!exists) await bucket.file(a.storagePath).copy(destFile);
+      return { fileName: a.fileName, storagePath: dest, contentType: a.contentType, size: a.size };
+    })
+  );
+}
+
 // ── Envío vía Resend ───────────────────────────────────────────────────────
 
 export interface DeliveryContext {
@@ -562,6 +692,12 @@ export async function deliverViaResend(input: DeliveryInput): Promise<DeliveryRe
     return { ok: false, status: friendly.status, message: friendly.message, detail: result.error || "" };
   }
   return { ok: true, resendEmailId: result.id || null };
+}
+
+/** ¿Resend rechazó por límite de peticiones (429)? Para reintentar con espera en el envío por lotes. */
+export function isRateLimitFailure(delivery: DeliveryResult): boolean {
+  if (delivery.ok) return false;
+  return delivery.status === 429 || /too many requests|rate.?limit/i.test(delivery.detail) || /demasiados correos a la vez/i.test(delivery.message);
 }
 
 /** Clave de idempotencia: mismo borrador + mismo contenido = mismo envío (un doble clic no duplica; editar y reenviar sí). */

@@ -657,6 +657,15 @@ export const CHANGELOG: ChangelogEntry[] = [
     title: "Redactor de Correos: busca y elige brokers sin escribir sus correos, y nueva vista Brokers",
     description: "En el Redactor, al escribir en Para, Cc o Cco aparecen los brokers que coinciden (por nombre, correo, teléfono o nivel) para elegirlos con un clic. El botón \"Buscar brokers\" abre una lista con búsqueda, orden (A–Z, más clientes de crédito, más recientes, último contacto) y selección múltiple. Si agregas varios brokers en Para o Cc, te avisa que verán los correos de los demás y puedes pasarlos a Cco con un clic. En el Centro de Rondas hay una nueva vista \"Brokers\" con el mismo buscador y orden, que además muestra sus clientes de crédito, rondas atrasadas y cuándo fue el último correo, con botón \"Escribir\" por broker o a varios a la vez.",
     tabHint: "Centro de Rondas"
+  },
+  {
+    id: 70,
+    date: "2026-12-10",
+    audience: "staff",
+    icon: "Mail",
+    title: "Redactor de Correos: envío individual a cada broker, con su propio saludo",
+    description: "Cuando eliges a varios destinatarios en Para, el Redactor ahora los envía por separado: cada broker recibe su propio correo con \"Hola {su nombre}\" y nadie ve los correos de los demás. Puedes editar el nombre de cada uno antes de enviar, enviarlo ya o programarlo, y llegar hasta 25 destinatarios por envío. Al terminar ves quién recibió el correo y quién falló, y \"Reintentar fallidos\" no duplica los ya enviados. En la Bandeja de salida estos correos llevan la marca \"Envío individual\". Si prefieres un solo correo compartido, apaga el interruptor.",
+    tabHint: "Centro de Rondas"
   }
 ];
 

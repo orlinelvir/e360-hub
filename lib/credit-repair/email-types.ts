@@ -57,6 +57,8 @@ export interface OutboundEmailRecord {
   lastEvent: string | null;
   sentAt: string | null;
   error: string | null;
+  /** Presente cuando el correo salió como parte de un envío individual a varios destinatarios (id del lote). */
+  batchId?: string | null;
   createdBy: string;
   createdByName: string;
   createdAt: string;
@@ -76,6 +78,8 @@ export const MIN_SCHEDULE_LEAD_MS = 2 * 60 * 1000;
 export const MAX_RECIPIENTS = 10;
 export const MAX_SUBJECT_LENGTH = 200;
 export const MAX_BODY_LENGTH = 20_000;
+/** Envío individual (un correo por destinatario): máximo de destinatarios por lote. */
+export const MAX_BATCH_RECIPIENTS = 25;
 
 // ── Contratos de la API (todas autenticadas con Authorization: Bearer <idToken>) ──
 //
@@ -121,6 +125,58 @@ export interface ComposeEmailRequest {
   attachments?: OutboundEmailAttachment[];
   caseRef?: OutboundCaseRef | null;
   scheduledFor?: string | null;
+}
+
+// POST /api/credit-repair/emails/batch   (mismo auth que /emails; permiso edit_cases)
+//   ENVÍO INDIVIDUAL: un correo SEPARADO por destinatario, cada uno con su propio saludo ("Hola Héctor"),
+//   para que nadie vea los correos de los demás. Mismo asunto/cuerpo/firma/CTA/adjuntos para todos;
+//   cc/bcc (si hay) se aplican a cada correo. Se crea un OutboundEmailRecord por destinatario con
+//   batchId = draftId. Adjuntos: viven en la carpeta del borrador (outbound-emails/{uid}/{draftId}/...);
+//   el servidor los COPIA a la carpeta de cada registro (outbound-emails/{uid}/{recordId}/...) para que
+//   cada correo sea autónomo (borrar/cancelar uno no afecta a los demás).
+//   Idempotente: el id de cada registro es determinista (draftId + correo), así que reintentar el mismo
+//   lote no duplica los ya enviados/programados y solo reintenta los fallidos.
+//   Responde 200 aunque algunos fallen: revisar results[]. Errores de validación global → 4xx { error }.
+export interface BatchRecipient {
+  email: string;
+  /** Primer nombre para "Hola {firstName}" ("" → "Hola,"). */
+  firstName: string;
+}
+
+export interface ComposeBatchRequest {
+  mode: "send" | "schedule";
+  /** Id del borrador/carpeta de adjuntos (también será el batchId). */
+  draftId: string;
+  recipients: BatchRecipient[];
+  cc?: string[];
+  bcc?: string[];
+  recipientType: OutboundRecipientType;
+  subject: string;
+  bodyText: string;
+  signature: string;
+  ctaLabel?: string | null;
+  ctaUrl?: string | null;
+  attachments?: OutboundEmailAttachment[];
+  caseRef?: OutboundCaseRef | null;
+  scheduledFor?: string | null;
+}
+
+export interface BatchResultItem {
+  email: string;
+  ok: boolean;
+  /** Registro guardado (status sent|scheduled si ok; failed si no). */
+  record: OutboundEmailRecord | null;
+  /** Mensaje en español listo para mostrar (solo si !ok). */
+  error?: string;
+}
+
+export interface ComposeBatchResponse {
+  /** true solo si TODOS salieron. */
+  success: boolean;
+  batchId: string;
+  sent: number;
+  failed: number;
+  results: BatchResultItem[];
 }
 
 export const EMAIL_ATTACHMENT_STORAGE_PREFIX = "outbound-emails";
