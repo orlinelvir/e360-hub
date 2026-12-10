@@ -345,6 +345,9 @@ export function normalizeComposeRequest(body: unknown, actor: EmailActor): Norma
   if (strict) {
     if (!subject) throw new EmailValidationError("Escribe el asunto del correo.");
     if (!bodyText) throw new EmailValidationError("Escribe el mensaje del correo.");
+    if (/\[(?:suspicious link removed|link removed|enlace(?: sospechoso)? eliminado|link eliminado|url removed)\]/i.test(bodyText)) {
+      throw new EmailValidationError("El mensaje todavía dice “[suspicious link removed]” (Gemini borró un enlace). Pega el enlace real o usa un botón.");
+    }
   }
 
   let ctaUrl: string | null = asString(b.ctaUrl).trim() || null;

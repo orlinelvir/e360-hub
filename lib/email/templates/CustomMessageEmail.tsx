@@ -1,9 +1,17 @@
+import type { ReactNode } from "react";
 import { Text, Button, Section } from "@react-email/components";
 import EmailLayout from "./EmailLayout";
+import {
+  parseMarkdownLite,
+  markdownLiteToPlainText,
+  type BlockNode,
+  type InlineNode,
+  type ListNode,
+} from "@/lib/email/markdown-lite";
 
 export interface CustomMessageEmailProps {
   recipientFirstName: string;
-  /** Texto plano: párrafos separados por línea en blanco; los saltos simples se respetan. */
+  /** Texto con formato mínimo (**negrita**, *cursiva*, listas, títulos con #). Párrafos separados por línea en blanco; los saltos simples se respetan. */
   bodyText: string;
   signature?: string;
   ctaLabel?: string | null;
@@ -26,9 +34,12 @@ export function isSafeHttpsUrl(value: string | null | undefined): value is strin
   }
 }
 
-// React escapa todo el texto que se le pasa como hijo, así que nada de lo que
-// escribe el staff puede inyectar HTML; los saltos de línea simples se
-// convierten en <br /> (más fiable que white-space en Outlook/Gmail).
+// El cuerpo se convierte a un ÁRBOL de datos (lib/email/markdown-lite.ts) y se
+// pinta con elementos de React: React escapa todo el texto, así que nada de lo
+// que escribe el staff puede inyectar HTML. Los saltos de línea simples son
+// <br /> (más fiable que white-space en Outlook/Gmail).
+const BODY_COLOR = "#C4CBD9";
+
 function renderLines(text: string) {
   const lines = text.split(/\r?\n/);
   return lines.map((line, i) => (
@@ -39,28 +50,95 @@ function renderLines(text: string) {
   ));
 }
 
-function renderParagraphs(content: string) {
-  const paragraphs = content
-    .replace(/\r\n?/g, "\n")
-    .split(/\n\s*\n/)
-    .map((p) => p.trim())
-    .filter(Boolean);
+function renderInline(nodes: InlineNode[]): ReactNode[] {
+  return nodes.map((node, i) => {
+    switch (node.type) {
+      case "text":
+        return node.text;
+      case "br":
+        return <br key={i} />;
+      case "bold":
+        return (
+          <strong key={i} style={{ color: "#ffffff", fontWeight: 700 }}>
+            {renderInline(node.children)}
+          </strong>
+        );
+      case "italic":
+        return <em key={i}>{renderInline(node.children)}</em>;
+      case "link":
+        return (
+          <a key={i} href={node.href} style={{ color: "#00E0F0", textDecoration: "underline" }}>
+            {renderInline(node.children)}
+          </a>
+        );
+    }
+  });
+}
 
-  if (paragraphs.length === 0) return null;
-
-  return paragraphs.map((paragraph, idx) => (
-    <Text
-      key={idx}
+function renderList(list: ListNode, key: number | string, nested = false, isLast = false): ReactNode {
+  const Tag = list.ordered ? "ol" : "ul";
+  return (
+    <Tag
+      key={key}
+      start={list.ordered && list.start !== 1 ? list.start : undefined}
       style={{
-        color: "#C4CBD9",
+        color: BODY_COLOR,
         fontSize: "14px",
         lineHeight: "23px",
-        margin: idx === paragraphs.length - 1 ? "0" : "0 0 14px",
+        margin: nested ? "4px 0 4px" : isLast ? "0" : "0 0 14px",
+        paddingLeft: "22px",
       }}
     >
-      {renderLines(paragraph)}
-    </Text>
-  ));
+      {list.items.map((item, i) => (
+        <li key={i} style={{ margin: "0 0 4px" }}>
+          {renderInline(item.children)}
+          {item.sublists.map((sub, j) => renderList(sub, `${i}-${j}`, true))}
+        </li>
+      ))}
+    </Tag>
+  );
+}
+
+function renderBlocks(blocks: BlockNode[]): ReactNode {
+  return blocks.map((block, idx) => {
+    const isLast = idx === blocks.length - 1;
+    if (block.type === "heading") {
+      return (
+        <Text
+          key={idx}
+          style={{
+            color: block.level === 1 ? "#ffffff" : "#00E0F0",
+            fontSize: block.level === 1 ? "18px" : block.level === 2 ? "15px" : "14px",
+            fontWeight: 800,
+            lineHeight: "24px",
+            margin: idx === 0 ? "0 0 8px" : "18px 0 8px",
+          }}
+        >
+          {renderInline(block.children)}
+        </Text>
+      );
+    }
+    if (block.type === "list") return renderList(block, idx, false, isLast);
+    return (
+      <Text
+        key={idx}
+        style={{
+          color: BODY_COLOR,
+          fontSize: "14px",
+          lineHeight: "23px",
+          margin: isLast ? "0" : "0 0 14px",
+        }}
+      >
+        {renderInline(block.children)}
+      </Text>
+    );
+  });
+}
+
+function renderBody(content: string) {
+  const blocks = parseMarkdownLite(content);
+  if (blocks.length === 0) return null;
+  return renderBlocks(blocks);
 }
 
 export default function CustomMessageEmail({
@@ -79,7 +157,7 @@ export default function CustomMessageEmail({
 
   return (
     <EmailLayout
-      previewText={previewText || bodyText.replace(/\s+/g, " ").trim().slice(0, 110) || "Mensaje de Emprende 360"}
+      previewText={previewText || markdownLiteToPlainText(bodyText).slice(0, 110) || "Mensaje de Emprende 360"}
       eyebrow="Reparación de Crédito"
       audience="client"
       replyable
@@ -88,7 +166,7 @@ export default function CustomMessageEmail({
         {firstName ? `Hola ${firstName},` : "Hola,"}
       </Text>
 
-      <Section style={{ margin: "0 0 22px" }}>{renderParagraphs(bodyText)}</Section>
+      <Section style={{ margin: "0 0 22px" }}>{renderBody(bodyText)}</Section>
 
       {showCta && (
         <Section style={{ margin: "0 0 22px" }}>

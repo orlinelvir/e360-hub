@@ -639,6 +639,15 @@ export const CHANGELOG: ChangelogEntry[] = [
     title: "Centro de Rondas: redacta y programa correos con adjuntos, y mira tus clientes por broker",
     description: "Ahora puedes escribir tus propios correos desde el Centro de Rondas (botón \"Nuevo correo\" o \"Correo\" en cada cliente), adjuntar documentos como el reporte de Credit Repair Cloud o el reporte de crédito actualizado, y enviarlos al momento o programarlos para más tarde, al estilo Gmail. La nueva \"Bandeja de salida\" muestra lo programado, enviado y tus borradores, y desde ahí puedes cambiar la hora o cancelar un envío. La vista \"Panorama\" agrupa a todos los clientes por broker o etapa y te avisa qué rondas están por vencer.",
     tabHint: "Centro de Rondas"
+  },
+  {
+    id: 68,
+    date: "2026-12-09",
+    audience: "staff",
+    icon: "Mail",
+    title: "Redactor de Correos: pega desde Gemini y se conserva el formato",
+    description: "Al pegar un correo escrito por Gemini (o ChatGPT, Word, Gmail) en el Redactor, ahora se respetan los párrafos, negritas, listas y títulos. El asunto, el saludo y la firma que venían dentro del texto pasan solos a su propio campo (adiós al \"Hola Estimado Héctor,,\"), y puedes revertirlo con \"Deshacer\". Si Gemini borró un enlace y dejó \"[suspicious link removed]\", el Redactor te avisa y te deja convertirlo en un botón. Además hay una barra con Negrita, Cursiva, Título y Lista para dar formato directamente.",
+    tabHint: "Centro de Rondas"
   }
 ];
 

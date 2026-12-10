@@ -27,8 +27,23 @@ import {
   RotateCcw,
   Trash2,
   LayoutTemplate,
+  Bold,
+  Italic,
+  List,
+  Heading2,
 } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
+import {
+  conversionLooksLossy,
+  extractEmailParts,
+  hasRemovedLinkPlaceholder,
+  htmlToMarkdownLite,
+  looksLikeRichHtml,
+  normalizePlainPaste,
+  removeLinkPlaceholders,
+  toggleInlineMark,
+  toggleLinePrefix,
+} from "./paste-format";
 import {
   MAX_ATTACHMENTS,
   MAX_ATTACHMENT_BYTES,
@@ -66,6 +81,9 @@ const ATTACHMENT_HINTS = [
   { key: "crc", label: "Documento de Credit Repair Cloud" },
   { key: "report", label: "Reporte de crédito actualizado" },
 ] as const;
+
+// Un pegado que empieza como lista o título (necesita estar al inicio de una línea).
+const PASTE_BLOCK_START_RE = /^(?:#{1,6}\s|[-*•◦○▪‣–]\s|\d{1,3}[.)]\s)/;
 
 const INPUT_CLASS =
   "w-full bg-[#05101F] border border-gray-800 rounded-lg px-3 py-2 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-rose-500/50 disabled:opacity-60";
@@ -464,6 +482,15 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pendingHintRef = useRef<string | undefined>(undefined);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
+  // Aviso tras pegar un correo completo (de Gemini, etc.): qué se movió de lugar + "Deshacer".
+  type PasteSnapshot = { subject: string; bodyText: string; greetingOverride: string | null; signatureOverride: string | null };
+  const [pasteNotice, setPasteNotice] = useState<{
+    message: string;
+    undo: PasteSnapshot;
+    /** Estado que dejó el pegado: "Deshacer" solo se ofrece mientras nada se haya editado después. */
+    after: PasteSnapshot;
+  } | null>(null);
+  const ctaUrlRef = useRef<HTMLInputElement>(null);
   const templatesRef = useRef<HTMLDivElement>(null);
   const backdropDownRef = useRef(false);
   const buildRef = useRef<((mode: ComposeEmailRequest["mode"], rec: Recipients, scheduledFor?: string) => ComposeEmailRequest) | null>(null);
@@ -629,6 +656,171 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
     };
   }, [previewKey, user]);
 
+  // ── Pegado inteligente (Gemini, ChatGPT, Word…) y barra de formato ──
+  const setCaret = useCallback((start: number, end: number = start) => {
+    requestAnimationFrame(() => {
+      const el = bodyRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(start, end);
+    });
+  }, []);
+
+  // Reemplaza un rango del mensaje usando el comando nativo del navegador cuando se puede: así
+  // Ctrl+Z sigue deshaciendo el pegado / el formato. Si no, se asigna el estado directamente.
+  const replaceBodyRange = (from: number, to: number, text: string) => {
+    const el = bodyRef.current;
+    const next = bodyText.slice(0, from) + text + bodyText.slice(to);
+    let native = false;
+    if (el && typeof document.execCommand === "function") {
+      try {
+        el.focus();
+        el.setSelectionRange(from, to);
+        const ok = text === "" ? (from === to ? true : document.execCommand("delete")) : document.execCommand("insertText", false, text);
+        native = ok && el.value === next;
+      } catch {
+        native = false;
+      }
+    }
+    if (!native) {
+      setBodyText(next);
+      touch();
+    }
+  };
+
+  const handleBodyPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (locked) return;
+    const html = e.clipboardData.getData("text/html");
+    const plain = e.clipboardData.getData("text/plain");
+    const ta = e.currentTarget;
+    const start = ta.selectionStart;
+    const end = ta.selectionEnd;
+    const replacingAll = !bodyText.trim() || (start === 0 && end === bodyText.length);
+
+    let markdown = "";
+    // Si la conversión del HTML descartó casi todo el texto frente al texto plano, se prefiere el texto plano.
+    if (html && looksLikeRichHtml(html)) {
+      markdown = htmlToMarkdownLite(html);
+      if (conversionLooksLossy(markdown, plain)) markdown = "";
+    }
+    let restructured = false;
+    if (!markdown.trim()) {
+      const n = normalizePlainPaste(plain);
+      markdown = n.text;
+      restructured = n.restructured;
+    }
+    if (!markdown.trim()) return; // nada que convertir: pegado normal del navegador
+
+    // Pegar un fragmento en medio del texto: solo se convierte el formato, sin mover asunto/firma.
+    if (!replacingAll) {
+      if (markdown === plain && !restructured) return; // texto simple: deja que el navegador lo pegue
+      e.preventDefault();
+      let insert = markdown;
+      // Una lista o un título pegados a media línea se salen de la línea: si no, dejarían de ser lista/título.
+      if (PASTE_BLOCK_START_RE.test(markdown)) {
+        const lineStart = start === 0 ? 0 : bodyText.lastIndexOf("\n", start - 1) + 1;
+        if (bodyText.slice(lineStart, start).trim() !== "") insert = `\n${insert}`;
+        if (end < bodyText.length && bodyText[end] !== "\n") insert = `${insert}\n`;
+      }
+      replaceBodyRange(start, end, insert);
+      setCaret(start + insert.length);
+      return;
+    }
+
+    // Pegar el correo completo: separa asunto, saludo y firma en sus propios campos.
+    const parts = extractEmailParts(markdown);
+    const nothingMoved = !parts.subject && !parts.greetingName && !parts.signature;
+    // Texto corto/simple sin nada que reubicar (una URL, un teléfono…): pegado normal del navegador.
+    if (markdown === plain && !restructured && nothingMoved) return;
+    e.preventDefault();
+    const snapshot: PasteSnapshot = { subject, bodyText, greetingOverride, signatureOverride };
+    replaceBodyRange(0, bodyText.length, parts.body);
+    const moved: string[] = [];
+    if (parts.subject) {
+      setSubject(parts.subject);
+      moved.push(subject.trim() && subject.trim() !== parts.subject ? "el asunto (reemplaza al anterior)" : "el asunto");
+    }
+    if (parts.greetingName) {
+      setGreetingOverride(parts.greetingName);
+      moved.push(`el saludo (“Hola ${parts.greetingName},”)`);
+    }
+    if (parts.signature) {
+      setSignatureOverride(parts.signature);
+      moved.push("la firma");
+    }
+    const lead = restructured ? "Acomodé los párrafos del texto pegado." : "Pegado con formato.";
+    const message = moved.length > 0 ? `${lead} Puse ${moved.join(", ")} en su propio campo.` : lead;
+    setPasteNotice({
+      message,
+      undo: snapshot,
+      after: {
+        subject: parts.subject ?? subject,
+        bodyText: parts.body,
+        greetingOverride: parts.greetingName ?? greetingOverride,
+        signatureOverride: parts.signature ?? signatureOverride,
+      },
+    });
+    touch();
+    // Correo largo: el cursor al inicio para leerlo desde arriba; corto: al final para seguir escribiendo.
+    setCaret(parts.body.length > 400 ? 0 : parts.body.length);
+  };
+
+  // "Deshacer" solo mientras el formulario siga exactamente como lo dejó el pegado (si el usuario ya editó
+  // el cuerpo, el asunto, el saludo o la firma, restaurar el estado anterior le borraría ese trabajo).
+  const activePasteNotice =
+    pasteNotice &&
+    pasteNotice.after.subject === subject &&
+    pasteNotice.after.bodyText === bodyText &&
+    pasteNotice.after.greetingOverride === greetingOverride &&
+    pasteNotice.after.signatureOverride === signatureOverride
+      ? pasteNotice
+      : null;
+
+  const closePasteNotice = () => {
+    setPasteNotice(null);
+    bodyRef.current?.focus();
+  };
+
+  const undoPaste = () => {
+    if (!activePasteNotice) return;
+    const u = activePasteNotice.undo;
+    setSubject(u.subject);
+    setBodyText(u.bodyText);
+    setGreetingOverride(u.greetingOverride);
+    setSignatureOverride(u.signatureOverride);
+    setPasteNotice(null);
+    touch();
+    bodyRef.current?.focus();
+  };
+
+  const applyFormat = (kind: "bold" | "italic" | "list" | "heading") => {
+    const el = bodyRef.current;
+    if (!el || locked) return;
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+    const edit =
+      kind === "bold" || kind === "italic"
+        ? toggleInlineMark(bodyText, start, end, kind === "bold" ? "**" : "*")
+        : toggleLinePrefix(bodyText, start, end, kind === "list" ? "list" : "heading");
+    if (bodyText.slice(edit.from, edit.to) !== edit.text) replaceBodyRange(edit.from, edit.to, edit.text);
+    setCaret(edit.selStart, edit.selEnd);
+  };
+
+  // Gemini reemplaza los enlaces que considera sospechosos por "[suspicious link removed]".
+  // El marcador NO se borra hasta que el botón tenga su enlace: así nunca se envía un correo sin el enlace.
+  const hasRemovedLink = hasRemovedLinkPlaceholder(bodyText);
+  const addButtonForRemovedLink = () => {
+    setShowCta(true);
+    setCtaLabel((l) => l || "Abrir enlace");
+    touch();
+    requestAnimationFrame(() => ctaUrlRef.current?.focus());
+  };
+  const dropRemovedLinkMarker = () => {
+    setBodyText((b) => removeLinkPlaceholders(b));
+    touch();
+    bodyRef.current?.focus();
+  };
+
   // Textarea que crece con el contenido.
   useEffect(() => {
     const el = bodyRef.current;
@@ -781,6 +973,7 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
     if (!subject.trim()) return fail("Escribe un asunto para el correo.");
     if (subject.trim().length > MAX_SUBJECT_LENGTH) return fail(`El asunto es muy largo (máximo ${MAX_SUBJECT_LENGTH} caracteres).`);
     if (!bodyText.trim()) return fail("Escribe el mensaje del correo.");
+    if (hasRemovedLink) return fail("El mensaje todavía dice “[suspicious link removed]” (Gemini borró un enlace). Pega el enlace real, o agrega un botón con el enlace y quita el marcador.");
     if (bodyText.length > MAX_BODY_LENGTH) return fail(`El mensaje es muy largo (máximo ${MAX_BODY_LENGTH.toLocaleString("es")} caracteres).`);
     if (showCta || ctaLabel.trim() || ctaUrl.trim()) {
       if (ctaLabel.trim() && !ctaUrl.trim()) return fail("Agregaste el texto del botón pero falta su enlace.");
@@ -1121,7 +1314,55 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
 
               {/* Mensaje */}
               <div>
-                <label htmlFor={fid("body")} className={LABEL_CLASS}>Mensaje</label>
+                <div className="flex items-end justify-between gap-2 mb-1">
+                  <label htmlFor={fid("body")} className={`${LABEL_CLASS} mb-0`}>Mensaje</label>
+                  <div className="flex items-center gap-1" role="toolbar" aria-label="Formato del mensaje">
+                    {([
+                      ["bold", Bold, "Negrita"],
+                      ["italic", Italic, "Cursiva"],
+                      ["heading", Heading2, "Título"],
+                      ["list", List, "Lista"],
+                    ] as const).map(([kind, Icon, label]) => (
+                      <button
+                        key={kind}
+                        type="button"
+                        onClick={() => applyFormat(kind)}
+                        disabled={locked}
+                        title={label}
+                        aria-label={label}
+                        className="p-1.5 rounded-lg bg-[#05101F] border border-gray-800 text-gray-400 hover:text-white hover:border-rose-500/40 disabled:opacity-40 transition-colors"
+                      >
+                        <Icon size={13} />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div role="status" aria-live="polite">
+                {activePasteNotice && (
+                  <div className="mb-2 flex items-start gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-200">
+                    <CheckCircle2 size={14} className="mt-0.5 shrink-0 text-emerald-400" />
+                    <span className="flex-1">{activePasteNotice.message}</span>
+                    <button type="button" onClick={undoPaste} className="font-bold text-emerald-300 hover:text-white underline underline-offset-2">Deshacer</button>
+                    <button type="button" onClick={closePasteNotice} aria-label="Cerrar aviso" className="text-emerald-300/70 hover:text-white"><X size={12} /></button>
+                  </div>
+                )}
+                {hasRemovedLink && (
+                  <div className="mb-2 flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                    <AlertTriangle size={14} className="mt-0.5 shrink-0 text-amber-400" />
+                    {ctaValid ? (
+                      <>
+                        <span className="flex-1">Ya tienes el botón con su enlace. Quita el marcador “[suspicious link removed]” del mensaje para poder enviarlo.</span>
+                        <button type="button" onClick={dropRemovedLinkMarker} className="font-bold text-amber-300 hover:text-white underline underline-offset-2 whitespace-nowrap">Quitar marcador</button>
+                      </>
+                    ) : (
+                      <>
+                        <span className="flex-1">Gemini borró un enlace (dice “[suspicious link removed]”). Reemplázalo por el enlace real o agrega un botón con el enlace.</span>
+                        <button type="button" onClick={addButtonForRemovedLink} className="font-bold text-amber-300 hover:text-white underline underline-offset-2 whitespace-nowrap">Usar un botón</button>
+                      </>
+                    )}
+                  </div>
+                )}
+                </div>
                 <textarea
                   id={fid("body")}
                   ref={bodyRef}
@@ -1130,7 +1371,8 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
                     setBodyText(e.target.value);
                     touch();
                   }}
-                  placeholder={"Escribe tu mensaje. Deja una línea en blanco para separar párrafos.\nNo hace falta poner el saludo: se agrega solo (“Hola …”)."}
+                  onPaste={handleBodyPaste}
+                  placeholder={"Escribe o pega tu mensaje (también desde Gemini: se conservan negritas, listas y títulos).\nDeja una línea en blanco para separar párrafos. El saludo (“Hola …”) y la firma se agregan solos."}
                   className="w-full bg-[#05101F] border border-gray-800 rounded-xl px-3.5 py-3 text-[13px] leading-relaxed text-white placeholder-gray-600 focus:outline-none focus:border-rose-500/50 resize-none overflow-hidden disabled:opacity-60"
                 />
                 {bodyText.length > MAX_BODY_LENGTH - 3000 && (
@@ -1143,15 +1385,16 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
               {/* Firma */}
               <div>
                 <label htmlFor={fid("signature")} className={LABEL_CLASS}>Firma</label>
-                <input
+                <textarea
                   id={fid("signature")}
                   value={signature}
+                  rows={3}
                   onChange={(e) => {
                     setSignatureOverride(e.target.value);
                     touch();
                   }}
                   placeholder="Tu nombre — Emprende 360"
-                  className={INPUT_CLASS}
+                  className={`${INPUT_CLASS} resize-none`}
                 />
               </div>
 
@@ -1193,6 +1436,7 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
                         className="w-full bg-[#0A182D] border border-gray-800 rounded-lg px-3 py-2 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-rose-500/50"
                       />
                       <input
+                        ref={ctaUrlRef}
                         value={ctaUrl}
                         onChange={(e) => {
                           setCtaUrl(e.target.value);
