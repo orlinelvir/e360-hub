@@ -17,10 +17,12 @@ interface EmailLayoutProps {
   eyebrow?: string;
   /** Cambia el footer y el tono de "no respondas" según a quién va dirigido el correo. */
   audience?: "broker" | "client";
+  /** Correo personal (escrito a mano por una persona): el pie invita a responder en vez de decir "no respondas". */
+  replyable?: boolean;
   children: React.ReactNode;
 }
 
-export default function EmailLayout({ previewText, eyebrow, audience = "broker", children }: EmailLayoutProps) {
+export default function EmailLayout({ previewText, eyebrow, audience = "broker", replyable = false, children }: EmailLayoutProps) {
   return (
     <Html>
       <Head />
@@ -57,12 +59,16 @@ export default function EmailLayout({ previewText, eyebrow, audience = "broker",
 
           <Section>
             <Text style={styles.footer}>
-              {audience === "client"
+              {replyable
+                ? "Emprende 360 · Reparación de Crédito"
+                : audience === "client"
                 ? "Gracias por confiar en nosotros para darle seguimiento a tu trámite."
                 : "Emprende 360 · E360 Hub — Torre de Control para Brokers"}
             </Text>
             <Text style={styles.footerSmall}>
-              {audience === "client"
+              {replyable
+                ? "Puedes responder directamente a este correo si tienes preguntas."
+                : audience === "client"
                 ? "Este correo es parte del seguimiento de tu solicitud. Puedes responder directamente si tienes preguntas."
                 : "Este es un correo automático de notificación interna. No respondas a este mensaje."}
             </Text>

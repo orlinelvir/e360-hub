@@ -630,6 +630,15 @@ export const CHANGELOG: ChangelogEntry[] = [
     title: "Admitir Cliente: arreglado el error al adjuntar un PDF o comprobante",
     description: "Algunos brokers no podían completar la admisión de un cliente (Financiamiento, Real Estate o Reparación de Crédito) cuando adjuntaban un PDF o una imagen — ahora el límite de tamaño es más claro (2MB por archivo) y, si el archivo pesa demasiado, se avisa de inmediato con un mensaje claro en vez de un error confuso.",
     tabHint: "Admitir Cliente"
+  },
+  {
+    id: 67,
+    date: "2026-12-09",
+    audience: "staff",
+    icon: "Mail",
+    title: "Centro de Rondas: redacta y programa correos con adjuntos, y mira tus clientes por broker",
+    description: "Ahora puedes escribir tus propios correos desde el Centro de Rondas (botón \"Nuevo correo\" o \"Correo\" en cada cliente), adjuntar documentos como el reporte de Credit Repair Cloud o el reporte de crédito actualizado, y enviarlos al momento o programarlos para más tarde, al estilo Gmail. La nueva \"Bandeja de salida\" muestra lo programado, enviado y tus borradores, y desde ahí puedes cambiar la hora o cancelar un envío. La vista \"Panorama\" agrupa a todos los clientes por broker o etapa y te avisa qué rondas están por vencer.",
+    tabHint: "Centro de Rondas"
   }
 ];
 

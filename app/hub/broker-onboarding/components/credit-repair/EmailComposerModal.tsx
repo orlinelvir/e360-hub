@@ -1,0 +1,1571 @@
+"use client";
+
+// Redactor de Correos del Centro de Rondas: correo libre (asunto + mensaje +
+// adjuntos) al broker, al cliente o a quien haga falta, con envío inmediato o
+// programado. NO usa IA. Contrato de la API: lib/credit-repair/email-types.ts.
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
+import { motion } from "framer-motion";
+import type { User } from "firebase/auth";
+import {
+  X,
+  Loader2,
+  Send,
+  ChevronDown,
+  Paperclip,
+  FileText,
+  Image as ImageIcon,
+  Eye,
+  Pencil,
+  Save,
+  Plus,
+  Link2,
+  Check,
+  CheckCircle2,
+  AlertTriangle,
+  Undo2,
+  CalendarClock,
+  RotateCcw,
+  Trash2,
+  LayoutTemplate,
+} from "lucide-react";
+import { useAuth } from "@/components/AuthProvider";
+import {
+  MAX_ATTACHMENTS,
+  MAX_ATTACHMENT_BYTES,
+  MAX_TOTAL_ATTACHMENT_BYTES,
+  MAX_BODY_LENGTH,
+  MAX_RECIPIENTS,
+  MAX_SUBJECT_LENGTH,
+  isValidEmail,
+  type ComposeEmailRequest,
+  type OutboundCaseRef,
+  type OutboundEmailAttachment,
+  type OutboundEmailRecord,
+  type OutboundRecipientType,
+} from "@/lib/credit-repair/email-types";
+import { uploadEmailAttachment, validateAttachmentFile, tryDeleteUploaded } from "@/lib/storage/email-attachments";
+import ScheduleSendMenu from "./ScheduleSendMenu";
+import { formatScheduleLong } from "./schedule-options";
+import { EMAIL_TEMPLATES, renderTemplate, type EmailTemplate, type TemplateVars } from "./email-templates";
+
+// ── Constantes ─────────────────────────────────────────────────────────────
+
+const UNDO_MS = 8000;
+const AUTOSAVE_MS = 15000;
+const PREVIEW_DEBOUNCE_MS = 700;
+const DONE_AUTOCLOSE_MS = 3200;
+
+const RECIPIENT_TYPE_OPTIONS: { value: OutboundRecipientType; label: string }[] = [
+  { value: "broker", label: "Al broker" },
+  { value: "client_direct", label: "Al cliente directo" },
+  { value: "self", label: "El broker es su propio cliente" },
+  { value: "other", label: "Otro" },
+];
+
+const ATTACHMENT_HINTS = [
+  { key: "crc", label: "Documento de Credit Repair Cloud" },
+  { key: "report", label: "Reporte de crédito actualizado" },
+] as const;
+
+const INPUT_CLASS =
+  "w-full bg-[#05101F] border border-gray-800 rounded-lg px-3 py-2 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-rose-500/50 disabled:opacity-60";
+const LABEL_CLASS = "block text-[10px] uppercase font-bold text-gray-400 mb-1";
+
+// ── API (compartido con la Bandeja de salida) ──────────────────────────────
+
+export class EmailApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "EmailApiError";
+    this.status = status;
+  }
+}
+
+function messageForStatus(status: number): string {
+  if (status === 413) return "Los archivos son demasiado grandes para enviarse. Prueba con archivos más pequeños o quita alguno.";
+  if (status === 401) return "Tu sesión expiró. Recarga la página e inicia sesión de nuevo.";
+  if (status === 403) return "No tienes permiso para hacer esto.";
+  if (status === 404) return "No encontramos ese correo. Puede que ya se haya enviado o eliminado.";
+  if (status === 408 || status === 502 || status === 503 || status === 504) {
+    return "El servidor tardó demasiado en responder. Revisa la Bandeja de salida antes de volver a intentar, para no duplicar el correo.";
+  }
+  return `El servidor respondió algo inesperado (código ${status}). Intenta de nuevo en un momento.`;
+}
+
+/** Llama a la API de correos con el token de Firebase y siempre devuelve JSON o lanza un error en español
+ *  (nunca "Unexpected token": las respuestas 413/HTML de la plataforma se traducen). */
+export async function callEmailApi<T>(
+  user: User,
+  path: string,
+  init: { method?: string; body?: unknown; signal?: AbortSignal } = {}
+): Promise<T> {
+  const token = await user.getIdToken();
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method: init.method || "GET",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...(init.body !== undefined ? { "Content-Type": "application/json" } : {}),
+      },
+      body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+      signal: init.signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
+    throw new EmailApiError("No pudimos conectar con el servidor. Revisa tu conexión a internet e intenta de nuevo.", 0);
+  }
+
+  const text = await res.text();
+  let data: unknown = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = null;
+  }
+  const record = data && typeof data === "object" ? (data as Record<string, unknown>) : null;
+
+  if (!res.ok) {
+    const apiMessage = record && typeof record.error === "string" && record.error.trim() ? record.error : null;
+    throw new EmailApiError(apiMessage || messageForStatus(res.status), res.status);
+  }
+  if (!record) throw new EmailApiError(messageForStatus(res.status === 200 ? 500 : res.status), res.status);
+  return record as T;
+}
+
+export function errorMessage(err: unknown, fallback = "Ocurrió un error inesperado. Intenta de nuevo."): string {
+  return err instanceof Error && err.message ? err.message : fallback;
+}
+
+// ── Accesibilidad de diálogos (compartido con la Bandeja de salida) ────────
+
+const FOCUSABLE_SELECTOR = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function visibleFocusables(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => el.getClientRects().length > 0);
+}
+
+/** Al montar el diálogo mueve el foco adentro (al campo indicado o al primer control visible)
+ *  y al desmontarlo lo devuelve a donde estaba. El contenedor debe tener tabIndex={-1}. */
+export function useDialogFocus(ref: RefObject<HTMLElement | null>, initialFocusId?: string) {
+  useEffect(() => {
+    const container = ref.current;
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (container) {
+      const target = (initialFocusId ? document.getElementById(initialFocusId) : null) ?? visibleFocusables(container)[0] ?? container;
+      target.focus({ preventScroll: true });
+    }
+    return () => {
+      if (previous && previous.isConnected) previous.focus({ preventScroll: true });
+    };
+    // Solo al montar.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+}
+
+/** Mantiene el Tab dentro del contenedor del diálogo (úsalo en su onKeyDown). */
+export function trapTabKey(e: ReactKeyboardEvent, container: HTMLElement | null) {
+  if (e.key !== "Tab" || !container) return;
+  const inner = container.querySelector<HTMLElement>('[role="alertdialog"]') ?? container;
+  const items = visibleFocusables(inner);
+  if (items.length === 0) {
+    e.preventDefault();
+    return;
+  }
+  const first = items[0];
+  const last = items[items.length - 1];
+  const active = document.activeElement;
+  if (e.shiftKey && (active === first || active === container || !inner.contains(active))) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && (active === last || !inner.contains(active))) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
+// Duplicados creados desde la Bandeja: su id es nuevo y NO existe todavía en el servidor.
+const newDraftMarks = new WeakSet<OutboundEmailRecord>();
+export function markAsNewDraft(record: OutboundEmailRecord): OutboundEmailRecord {
+  newDraftMarks.add(record);
+  return record;
+}
+
+// ── Utilidades ─────────────────────────────────────────────────────────────
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function typeLabel(contentType: string): string {
+  switch (contentType) {
+    case "application/pdf":
+      return "PDF";
+    case "image/jpeg":
+      return "JPG";
+    case "image/png":
+      return "PNG";
+    case "image/webp":
+      return "WEBP";
+    default:
+      return contentType;
+  }
+}
+
+function firstNameOf(full?: string | null): string {
+  return (full || "").trim().split(/\s+/)[0] || "";
+}
+
+function isHttpsUrl(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || /\s/.test(trimmed)) return false;
+  try {
+    return new URL(trimmed).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function dedupeEmails(list: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of list) {
+    const email = raw.trim().toLowerCase();
+    if (!email || seen.has(email)) continue;
+    seen.add(email);
+    out.push(email);
+  }
+  return out;
+}
+
+/** Separa un texto pegado/escrito en correos válidos e inválidos. */
+function parseEmails(raw: string): { valid: string[]; invalid: string[] } {
+  const valid: string[] = [];
+  const invalid: string[] = [];
+  for (const token of raw.split(/[\s,;]+/).map((t) => t.trim()).filter(Boolean)) {
+    (isValidEmail(token) ? valid : invalid).push(token);
+  }
+  return { valid, invalid };
+}
+
+const MENTIONS_ATTACHMENT_RE = /adjunt|attach/i;
+
+// ── Tipos públicos ─────────────────────────────────────────────────────────
+
+export interface ComposerPrefill {
+  to?: string[];
+  recipientFirstName?: string;
+  recipientType?: OutboundRecipientType;
+  caseRef?: OutboundCaseRef | null;
+  subject?: string;
+  bodyText?: string;
+  /** Opcional: número de ronda para la variable {{ronda}} de las plantillas. */
+  roundNumber?: number;
+}
+
+export interface EmailComposerModalProps {
+  prefill?: ComposerPrefill;
+  /** Borrador existente a editar (se reutiliza su id). */
+  initialDraft?: OutboundEmailRecord;
+  onClose: () => void;
+  onSent: (record: OutboundEmailRecord) => void;
+}
+
+interface UploadEntry {
+  id: string;
+  file: File;
+  progress: number;
+  error: string | null;
+  hint?: string;
+}
+
+type Phase = "idle" | "undo" | "sending" | "done";
+type SaveState = "idle" | "saving" | "saved" | "error";
+type SendAction = { kind: "send" } | { kind: "schedule"; date: Date };
+type Dialog =
+  | null
+  | { kind: "discard" }
+  | { kind: "template"; key: string }
+  | { kind: "noattach"; action: SendAction };
+
+interface Recipients {
+  to: string[];
+  cc: string[];
+  bcc: string[];
+  invalid: string[];
+}
+
+// ── Campo de destinatarios con chips ───────────────────────────────────────
+
+function RecipientField({
+  label,
+  values,
+  onChange,
+  input,
+  onInputChange,
+  suggestions,
+  placeholder,
+  inputId,
+}: {
+  label: string;
+  values: string[];
+  onChange: (next: string[]) => void;
+  input: string;
+  onInputChange: (value: string) => void;
+  suggestions?: string[];
+  placeholder?: string;
+  inputId?: string;
+}) {
+  const [hint, setHint] = useState("");
+
+  const commit = (raw: string) => {
+    const { valid, invalid } = parseEmails(raw);
+    if (valid.length > 0) onChange(dedupeEmails([...values, ...valid]));
+    onInputChange(invalid.join(" "));
+    setHint(invalid.length > 0 ? `"${invalid[0]}" no parece un correo válido.` : "");
+  };
+
+  const available = (suggestions || []).filter((s) => !values.some((v) => v.toLowerCase() === s.toLowerCase()));
+
+  return (
+    <div>
+      <label htmlFor={inputId} className={LABEL_CLASS}>{label}</label>
+      <div
+        className={`bg-[#05101F] border rounded-xl px-2.5 py-2 flex flex-wrap items-center gap-1.5 focus-within:border-rose-500/50 ${
+          hint ? "border-red-500/50" : "border-gray-800"
+        }`}
+      >
+        {values.map((email) => (
+          <span key={email} className="inline-flex items-center gap-1 pl-2.5 pr-1 py-1 bg-rose-500/10 border border-rose-500/30 rounded-full text-[11px] text-rose-100">
+            {email}
+            <button
+              type="button"
+              onClick={() => onChange(values.filter((v) => v !== email))}
+              aria-label={`Quitar ${email}`}
+              className="p-0.5 rounded-full text-rose-300 hover:text-white hover:bg-rose-500/30"
+            >
+              <X size={11} />
+            </button>
+          </span>
+        ))}
+        <input
+          id={inputId}
+          type="text"
+          inputMode="email"
+          autoComplete="off"
+          value={input}
+          placeholder={values.length === 0 ? placeholder || "correo@ejemplo.com" : ""}
+          onChange={(e) => {
+            const v = e.target.value;
+            if (/[,;\s]$/.test(v) && v.trim()) commit(v);
+            else {
+              onInputChange(v);
+              if (hint) setHint("");
+            }
+          }}
+          onKeyDown={(e) => {
+            if ((e.key === "Enter" || e.key === "Tab" || e.key === ",") && input.trim()) {
+              e.preventDefault();
+              commit(input);
+            } else if (e.key === "Backspace" && !input && values.length > 0) {
+              onChange(values.slice(0, -1));
+            }
+          }}
+          onBlur={() => input.trim() && commit(input)}
+          className="flex-1 min-w-[160px] bg-transparent text-xs text-white placeholder-gray-600 focus:outline-none py-1"
+        />
+      </div>
+      {hint && <p className="text-[11px] text-red-300 mt-1">{hint}</p>}
+      {available.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+          <span className="text-[10px] text-gray-500">Sugeridos:</span>
+          {available.map((email) => (
+            <button
+              key={email}
+              type="button"
+              onClick={() => onChange(dedupeEmails([...values, email]))}
+              className="inline-flex items-center gap-1 px-2 py-0.5 bg-[#05101F] border border-dashed border-gray-700 hover:border-rose-500/50 rounded-full text-[11px] text-gray-300 hover:text-white transition-colors"
+            >
+              <Plus size={10} /> {email}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── Componente principal ───────────────────────────────────────────────────
+
+export default function EmailComposerModal({ prefill, initialDraft, onClose, onSent }: EmailComposerModalProps) {
+  const { user, profile } = useAuth();
+  const uid = useId();
+  const fid = (name: string) => `${uid}-${name}`;
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  // Identidad del borrador: se genera UNA vez (o se reutiliza al editar uno existente).
+  const [draftId] = useState(() => initialDraft?.id ?? crypto.randomUUID());
+
+  const caseRef = initialDraft?.caseRef ?? prefill?.caseRef ?? null;
+  // ¿El borrador ya existía en el servidor antes de abrir el Redactor? (los duplicados no)
+  const [existedOnServer] = useState(() => !!initialDraft && !newDraftMarks.has(initialDraft));
+
+  // ── Estado del formulario ──
+  const [to, setTo] = useState<string[]>(() => dedupeEmails(initialDraft?.to ?? prefill?.to ?? []));
+  const [cc, setCc] = useState<string[]>(() => initialDraft?.cc ?? []);
+  const [bcc, setBcc] = useState<string[]>(() => initialDraft?.bcc ?? []);
+  const [toInput, setToInput] = useState("");
+  const [ccInput, setCcInput] = useState("");
+  const [bccInput, setBccInput] = useState("");
+  const [showCcBcc, setShowCcBcc] = useState(() => (initialDraft?.cc.length ?? 0) + (initialDraft?.bcc.length ?? 0) > 0);
+  const [recipientType, setRecipientType] = useState<OutboundRecipientType>(
+    () => initialDraft?.recipientType ?? prefill?.recipientType ?? (caseRef?.brokerName ? "broker" : "other")
+  );
+  const [greetingOverride, setGreetingOverride] = useState<string | null>(() => (initialDraft ? initialDraft.recipientFirstName : null));
+  const [subject, setSubject] = useState(() => initialDraft?.subject ?? prefill?.subject ?? "");
+  const [bodyText, setBodyText] = useState(() => initialDraft?.bodyText ?? prefill?.bodyText ?? "");
+  const [signatureOverride, setSignatureOverride] = useState<string | null>(() => (initialDraft ? initialDraft.signature : null));
+  const [showCta, setShowCta] = useState(() => !!(initialDraft?.ctaLabel || initialDraft?.ctaUrl));
+  const [ctaLabel, setCtaLabel] = useState(() => initialDraft?.ctaLabel ?? "");
+  const [ctaUrl, setCtaUrl] = useState(() => initialDraft?.ctaUrl ?? "");
+  const [sendCopyToMe, setSendCopyToMe] = useState(false);
+  const [attachments, setAttachments] = useState<OutboundEmailAttachment[]>(() => initialDraft?.attachments ?? []);
+  const [uploads, setUploads] = useState<UploadEntry[]>([]);
+  const [attachNotes, setAttachNotes] = useState<string[]>([]);
+  const [hintsUsed, setHintsUsed] = useState<string[]>([]);
+  const [dragging, setDragging] = useState(false);
+
+  // ── Estado de la interfaz ──
+  const [phase, setPhaseState] = useState<Phase>("idle");
+  const [formError, setFormError] = useState("");
+  const [dialog, setDialog] = useState<Dialog>(null);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [mobileView, setMobileView] = useState<"edit" | "preview">("edit");
+  const [done, setDone] = useState<{ kind: "send" | "schedule"; record: OutboundEmailRecord; text: string } | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [tick, setTick] = useState(0);
+  const [saveState, setSaveState] = useState<SaveState>("idle");
+  const [lastSavedAt, setLastSavedAt] = useState<Date | null>(null);
+  const [previewHtml, setPreviewHtml] = useState("");
+  const [previewLoading, setPreviewLoading] = useState(true);
+  const [previewError, setPreviewError] = useState("");
+
+  // ── Refs ──
+  const phaseRef = useRef<Phase>("idle");
+  const tickRef = useRef(0);
+  const queueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const savedOnServerRef = useRef(false);
+  const notifiedRef = useRef(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const pendingHintRef = useRef<string | undefined>(undefined);
+  const bodyRef = useRef<HTMLTextAreaElement>(null);
+  const templatesRef = useRef<HTMLDivElement>(null);
+  const backdropDownRef = useRef(false);
+  const buildRef = useRef<((mode: ComposeEmailRequest["mode"], rec: Recipients, scheduledFor?: string) => ComposeEmailRequest) | null>(null);
+  const collectRef = useRef<(() => Recipients) | null>(null);
+  const hasContentRef = useRef(false);
+  const escRef = useRef<() => void>(() => {});
+
+  const setPhase = useCallback((next: Phase) => {
+    phaseRef.current = next;
+    setPhaseState(next);
+  }, []);
+
+  const touch = useCallback(() => {
+    tickRef.current += 1;
+    setTick(tickRef.current);
+    setDirty(true);
+  }, []);
+
+  // Cola secuencial: guardados de borrador y envío nunca se pisan entre sí
+  // (un autoguardado tardío no puede revertir un correo ya enviado a "borrador").
+  const enqueue = useCallback(<T,>(fn: () => Promise<T>): Promise<T> => {
+    const next = queueRef.current.then(fn, fn);
+    queueRef.current = next.catch(() => undefined);
+    return next;
+  }, []);
+
+  // ── Derivados ──
+  const defaultSignature = useMemo(() => {
+    const name = profile?.displayName?.trim() || user?.displayName?.trim() || "";
+    return name ? `${name} — Emprende 360` : "Emprende 360";
+  }, [profile?.displayName, user?.displayName]);
+  const signature = signatureOverride ?? defaultSignature;
+
+  const derivedGreeting = useMemo(() => {
+    if (recipientType === "other") return "";
+    const fromPrefill = recipientType === prefill?.recipientType ? prefill?.recipientFirstName?.trim() : "";
+    if (fromPrefill) return fromPrefill;
+    const byType =
+      recipientType === "client_direct"
+        ? firstNameOf(caseRef?.clientName)
+        : recipientType === "self"
+          ? firstNameOf(caseRef?.brokerName) || firstNameOf(caseRef?.clientName)
+          : firstNameOf(caseRef?.brokerName);
+    return byType || prefill?.recipientFirstName?.trim() || "";
+  }, [recipientType, prefill?.recipientType, prefill?.recipientFirstName, caseRef?.clientName, caseRef?.brokerName]);
+  const greeting = greetingOverride ?? derivedGreeting;
+
+  const templateVars: TemplateVars = {
+    broker: caseRef?.brokerName || (recipientType === "self" ? caseRef?.clientName : undefined),
+    cliente: caseRef?.clientName,
+    ronda: prefill?.roundNumber,
+  };
+
+  const uploadingCount = uploads.filter((u) => !u.error).length;
+  const hasContent =
+    to.length > 0 || !!toInput.trim() || !!subject.trim() || !!bodyText.trim() || attachments.length > 0 || uploads.length > 0;
+  const ctaValid = ctaLabel.trim() !== "" && isHttpsUrl(ctaUrl);
+  const locked = phase !== "idle";
+
+  useDialogFocus(panelRef, to.length > 0 ? fid("subject") : fid("to"));
+
+  const suggestions = useMemo(() => dedupeEmails(prefill?.to ?? []), [prefill?.to]);
+
+  // ── Recopilar destinatarios (incluye lo que quedó escrito sin confirmar) ──
+  const collectRecipients = (): Recipients => {
+    const invalid: string[] = [];
+    const absorb = (list: string[], raw: string) => {
+      const parsed = parseEmails(raw);
+      invalid.push(...parsed.invalid);
+      return dedupeEmails([...list, ...parsed.valid]);
+    };
+    return { to: absorb(to, toInput), cc: absorb(cc, ccInput), bcc: absorb(bcc, bccInput), invalid };
+  };
+
+  const buildRequest = (mode: ComposeEmailRequest["mode"], rec: Recipients, scheduledFor?: string): ComposeEmailRequest => ({
+    mode,
+    draftId,
+    to: rec.to,
+    cc: rec.cc,
+    bcc: rec.bcc,
+    sendCopyToMe: mode === "draft" ? undefined : sendCopyToMe,
+    recipientFirstName: greeting.trim(),
+    recipientType,
+    subject: subject.trim(),
+    bodyText,
+    signature: signature.trim(),
+    ctaLabel: ctaLabel.trim() || null,
+    ctaUrl: ctaUrl.trim() || null,
+    attachments,
+    caseRef,
+    scheduledFor: scheduledFor ?? null,
+  });
+
+  // Copia del estado más reciente para callbacks asíncronos (autoguardado, temporizador).
+  useEffect(() => {
+    buildRef.current = buildRequest;
+    collectRef.current = collectRecipients;
+    hasContentRef.current = hasContent;
+  });
+
+  // ── Guardar borrador ──
+  const saveDraft = useCallback(async (): Promise<boolean> => {
+    if (!user || phaseRef.current !== "idle" || !buildRef.current || !collectRef.current) return false;
+    const startedTick = tickRef.current;
+    setSaveState("saving");
+    try {
+      const rec = collectRef.current();
+      const req = buildRef.current("draft", rec);
+      await enqueue(() => callEmailApi<{ email: OutboundEmailRecord }>(user, "/api/credit-repair/emails", { method: "POST", body: req }));
+      savedOnServerRef.current = true;
+      if (tickRef.current === startedTick) setDirty(false);
+      setSaveState("saved");
+      setLastSavedAt(new Date());
+      return true;
+    } catch {
+      setSaveState("error");
+      return false;
+    }
+  }, [user, enqueue]);
+
+  // Autoguardado: 15 s después del último cambio.
+  useEffect(() => {
+    if (tick === 0 || phase !== "idle") return;
+    const timer = setTimeout(() => {
+      if (hasContentRef.current) void saveDraft();
+    }, AUTOSAVE_MS);
+    return () => clearTimeout(timer);
+  }, [tick, phase, saveDraft]);
+
+  // ── Vista previa en vivo ──
+  const previewKey = JSON.stringify({
+    subject: subject.trim() || "(Sin asunto)",
+    bodyText: bodyText.trim() || "Aquí aparecerá tu mensaje.",
+    signature: signature.trim(),
+    recipientFirstName: greeting.trim(),
+    attachmentNames: attachments.map((a) => a.fileName),
+    ...(ctaValid ? { ctaLabel: ctaLabel.trim(), ctaUrl: ctaUrl.trim() } : {}),
+  });
+
+  useEffect(() => {
+    if (!user) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      setPreviewLoading(true);
+      try {
+        const data = await callEmailApi<{ html: string }>(user, "/api/credit-repair/emails/preview", {
+          method: "POST",
+          body: JSON.parse(previewKey),
+          signal: controller.signal,
+        });
+        setPreviewHtml(typeof data.html === "string" ? data.html : "");
+        setPreviewError("");
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        setPreviewError("No se pudo actualizar la vista previa. Puedes seguir escribiendo; se reintenta con el próximo cambio.");
+      } finally {
+        if (!controller.signal.aborted) setPreviewLoading(false);
+      }
+    }, PREVIEW_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [previewKey, user]);
+
+  // Textarea que crece con el contenido.
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.max(el.scrollHeight, 200)}px`;
+  }, [bodyText, mobileView]);
+
+  // Limpieza del temporizador de "Deshacer" si el componente se desmonta.
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    };
+  }, []);
+
+  // Cerrar el menú de plantillas al hacer clic fuera.
+  useEffect(() => {
+    if (!templatesOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (templatesRef.current && !templatesRef.current.contains(e.target as Node)) setTemplatesOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [templatesOpen]);
+
+  // ── Destinatarios con tope ──
+  const applyRecipients = (field: "to" | "cc" | "bcc", next: string[]) => {
+    const others = (field === "to" ? 0 : to.length) + (field === "cc" ? 0 : cc.length) + (field === "bcc" ? 0 : bcc.length);
+    const clipped = next.slice(0, Math.max(0, MAX_RECIPIENTS - others));
+    if (clipped.length < next.length) setFormError(`Máximo ${MAX_RECIPIENTS} destinatarios en total (Para, Cc y Cco).`);
+    else setFormError("");
+    if (field === "to") setTo(clipped);
+    else if (field === "cc") setCc(clipped);
+    else setBcc(clipped);
+    touch();
+  };
+
+  const changeRecipientType = (next: OutboundRecipientType) => {
+    setRecipientType(next);
+    setGreetingOverride(null); // el saludo vuelve a seguir al tipo de destinatario
+    touch();
+  };
+
+  // ── Adjuntos ──
+  const runUpload = useCallback(
+    async (entry: UploadEntry) => {
+      if (!user) return;
+      let lastPct = -1;
+      try {
+        const att = await uploadEmailAttachment(user.uid, draftId, entry.file, (fraction) => {
+          const pct = Math.round(fraction * 100);
+          if (pct === lastPct) return;
+          lastPct = pct;
+          setUploads((prev) => prev.map((u) => (u.id === entry.id ? { ...u, progress: fraction } : u)));
+        });
+        setAttachments((prev) => [...prev, att]);
+        setUploads((prev) => prev.filter((u) => u.id !== entry.id));
+        if (entry.hint) setHintsUsed((prev) => (prev.includes(entry.hint!) ? prev : [...prev, entry.hint!]));
+        touch();
+      } catch (err) {
+        setUploads((prev) => prev.map((u) => (u.id === entry.id ? { ...u, progress: 0, error: errorMessage(err, "No se pudo subir el archivo.") } : u)));
+      }
+    },
+    [user, draftId, touch]
+  );
+
+  const addFiles = (files: File[], hint?: string) => {
+    // Con el envío en marcha (deshacer / enviando) la solicitud ya quedó armada: no se aceptan más archivos.
+    if (files.length === 0 || phaseRef.current !== "idle") return;
+    const notes: string[] = [];
+    const accepted: UploadEntry[] = [];
+    let count = attachments.length + uploads.filter((u) => !u.error).length;
+    let total = attachments.reduce((s, a) => s + a.size, 0) + uploads.filter((u) => !u.error).reduce((s, u) => s + u.file.size, 0);
+
+    for (const file of files) {
+      const problem = validateAttachmentFile(file);
+      if (problem) {
+        notes.push(problem);
+        continue;
+      }
+      const duplicate =
+        attachments.some((a) => a.fileName === file.name && a.size === file.size) ||
+        uploads.some((u) => u.file.name === file.name && u.file.size === file.size) ||
+        accepted.some((u) => u.file.name === file.name && u.file.size === file.size);
+      if (duplicate) {
+        notes.push(`"${file.name}" ya está adjunto.`);
+        continue;
+      }
+      if (count >= MAX_ATTACHMENTS) {
+        const msg = `Máximo ${MAX_ATTACHMENTS} archivos por correo.`;
+        if (!notes.includes(msg)) notes.push(msg);
+        continue;
+      }
+      if (total + file.size > MAX_TOTAL_ATTACHMENT_BYTES) {
+        notes.push(`Con "${file.name}" se pasaría del límite de ${MAX_TOTAL_ATTACHMENT_BYTES / 1024 / 1024} MB en total.`);
+        continue;
+      }
+      count += 1;
+      total += file.size;
+      accepted.push({ id: crypto.randomUUID(), file, progress: 0, error: null, hint });
+    }
+
+    setAttachNotes(notes);
+    if (accepted.length === 0) return;
+    setUploads((prev) => [...prev, ...accepted]);
+    setFormError("");
+    for (const entry of accepted) void runUpload(entry);
+  };
+
+  const removeAttachment = (att: OutboundEmailAttachment) => {
+    setAttachments((prev) => prev.filter((a) => a.storagePath !== att.storagePath));
+    void tryDeleteUploaded(att.storagePath);
+    touch();
+  };
+
+  const retryUpload = (entry: UploadEntry) => {
+    const fresh = { ...entry, progress: 0, error: null };
+    setUploads((prev) => prev.map((u) => (u.id === entry.id ? fresh : u)));
+    void runUpload(fresh);
+  };
+
+  // ── Plantillas ──
+  const applyTemplate = (template: EmailTemplate) => {
+    const result = renderTemplate(template, templateVars, recipientType);
+    setSubject(result.subject);
+    setBodyText(result.bodyText);
+    if (result.ctaLabel) {
+      setShowCta(true);
+      setCtaLabel(result.ctaLabel);
+    }
+    touch();
+  };
+
+  const pickTemplate = (template: EmailTemplate) => {
+    setTemplatesOpen(false);
+    if (subject.trim() || bodyText.trim()) setDialog({ kind: "template", key: template.key });
+    else applyTemplate(template);
+  };
+
+  // ── Validación y envío ──
+  const validate = (): Recipients | null => {
+    const rec = collectRecipients();
+    const fail = (message: string) => {
+      setFormError(message);
+      return null;
+    };
+    if (rec.invalid.length > 0) return fail(`"${rec.invalid[0]}" no parece un correo válido. Corrígelo o quítalo.`);
+    if (rec.to.length === 0) return fail("Agrega al menos un destinatario en el campo Para.");
+    if (rec.to.length + rec.cc.length + rec.bcc.length > MAX_RECIPIENTS) return fail(`Máximo ${MAX_RECIPIENTS} destinatarios en total.`);
+    if (!subject.trim()) return fail("Escribe un asunto para el correo.");
+    if (subject.trim().length > MAX_SUBJECT_LENGTH) return fail(`El asunto es muy largo (máximo ${MAX_SUBJECT_LENGTH} caracteres).`);
+    if (!bodyText.trim()) return fail("Escribe el mensaje del correo.");
+    if (bodyText.length > MAX_BODY_LENGTH) return fail(`El mensaje es muy largo (máximo ${MAX_BODY_LENGTH.toLocaleString("es")} caracteres).`);
+    if (showCta || ctaLabel.trim() || ctaUrl.trim()) {
+      if (ctaLabel.trim() && !ctaUrl.trim()) return fail("Agregaste el texto del botón pero falta su enlace.");
+      if (ctaUrl.trim() && !isHttpsUrl(ctaUrl)) return fail("El enlace del botón debe empezar con https:// y no tener espacios.");
+      if (ctaUrl.trim() && !ctaLabel.trim()) return fail("Escribe el texto del botón (por ejemplo, “Abrir enlace”).");
+    }
+    if (uploadingCount > 0) return fail("Espera a que terminen de subirse los archivos.");
+    if (uploads.some((u) => u.error)) return fail("Hay archivos que no se pudieron subir. Reinténtalos o quítalos antes de enviar.");
+    if (attachments.length > MAX_ATTACHMENTS) return fail(`Máximo ${MAX_ATTACHMENTS} archivos por correo.`);
+    const total = attachments.reduce((s, a) => s + a.size, 0);
+    if (total > MAX_TOTAL_ATTACHMENT_BYTES) return fail(`Los adjuntos suman más de ${MAX_TOTAL_ATTACHMENT_BYTES / 1024 / 1024} MB.`);
+    setFormError("");
+    return rec;
+  };
+
+  const runRequest = async (req: ComposeEmailRequest, kind: "send" | "schedule") => {
+    if (!user) return;
+    setPhase("sending");
+    setFormError("");
+    try {
+      const data = await enqueue(() => callEmailApi<{ email?: OutboundEmailRecord }>(user, "/api/credit-repair/emails", { method: "POST", body: req }));
+      const record = data.email;
+      if (!record) throw new Error("El servidor no confirmó el envío. Revisa la Bandeja de salida antes de volver a intentar.");
+      const when = new Date(record.scheduledFor || req.scheduledFor || Date.now());
+      setDone({
+        kind,
+        record,
+        text: kind === "schedule" ? `Programado para el ${formatScheduleLong(when)}` : `Enviado a ${record.to.join(", ")}`,
+      });
+      setPhase("done");
+    } catch (err) {
+      setPhase("idle");
+      setFormError(errorMessage(err));
+    }
+  };
+
+  const startAction = (action: SendAction) => {
+    if (phaseRef.current !== "idle") return; // evita doble envío
+    const rec = validate();
+    if (!rec) return;
+    // Aviso estilo Gmail: el texto habla de un adjunto pero no hay ninguno.
+    if (attachments.length === 0 && MENTIONS_ATTACHMENT_RE.test(`${subject} ${bodyText}`)) {
+      setDialog({ kind: "noattach", action });
+      return;
+    }
+    commitAction(action, rec);
+  };
+
+  const commitAction = (action: SendAction, rec?: Recipients) => {
+    if (phaseRef.current !== "idle") return;
+    const recipients = rec ?? validate();
+    if (!recipients) return;
+    // Lo que quedó escrito sin confirmar pasa a ser chip.
+    setTo(recipients.to);
+    setCc(recipients.cc);
+    setBcc(recipients.bcc);
+    setToInput("");
+    setCcInput("");
+    setBccInput("");
+    setDialog(null);
+    setScheduleOpen(false);
+
+    if (action.kind === "schedule") {
+      void runRequest(buildRequest("schedule", recipients, action.date.toISOString()), "schedule");
+      return;
+    }
+    // Enviar ahora: ventana de 8 s para deshacer antes de llamar a la API.
+    const req = buildRequest("send", recipients);
+    setPhase("undo");
+    undoTimerRef.current = setTimeout(() => {
+      undoTimerRef.current = null;
+      void runRequest(req, "send");
+    }, UNDO_MS);
+  };
+
+  const undoSend = () => {
+    if (undoTimerRef.current) {
+      clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    setPhase("idle");
+  };
+
+  // ── Cierre ──
+  const finish = useCallback(() => {
+    if (done && !notifiedRef.current) {
+      notifiedRef.current = true;
+      onSent(done.record);
+    }
+    onClose();
+  }, [done, onSent, onClose]);
+
+  const finishRef = useRef(finish);
+  useEffect(() => {
+    finishRef.current = finish;
+  });
+  useEffect(() => {
+    if (phase !== "done") return;
+    const timer = setTimeout(() => finishRef.current(), DONE_AUTOCLOSE_MS);
+    return () => clearTimeout(timer);
+  }, [phase]);
+
+  const requestClose = () => {
+    if (phase === "undo" || phase === "sending") return;
+    if (phase === "done") {
+      finish();
+      return;
+    }
+    if ((dirty || uploadingCount > 0) && hasContent) setDialog({ kind: "discard" });
+    else onClose();
+  };
+
+  const saveAndClose = async () => {
+    // Un archivo a medio subir no entra en el borrador: se espera a que termine.
+    if (uploadingCount > 0) return;
+    setDialog(null);
+    const ok = await saveDraft();
+    if (ok) onClose();
+    else setFormError("No se pudo guardar el borrador. Revisa tu conexión e intenta de nuevo, o descártalo.");
+  };
+
+  const discardAndClose = () => {
+    if (user) {
+      const draftUrl = "/api/credit-repair/emails";
+      const itemUrl = `${draftUrl}/${encodeURIComponent(draftId)}`;
+      if (!existedOnServer) {
+        // Borrador creado en esta sesión: se elimina del servidor junto con sus adjuntos.
+        // Si hay archivos ya subidos pero el borrador nunca se guardó, se guarda primero para que
+        // el servidor conozca esos archivos y pueda borrarlos (el navegador no tiene permiso de borrar).
+        const needsSaveFirst = !savedOnServerRef.current && attachments.length > 0 && !!buildRef.current && !!collectRef.current;
+        const req = needsSaveFirst ? buildRef.current!("draft", collectRef.current!()) : null;
+        if (savedOnServerRef.current || req) {
+          void enqueue(async () => {
+            if (req) await callEmailApi(user, draftUrl, { method: "POST", body: req });
+            await callEmailApi(user, itemUrl, { method: "DELETE" });
+          }).catch(() => undefined);
+        }
+      } else if (initialDraft && savedOnServerRef.current) {
+        // Borrador que ya existía y cuyos cambios se autoguardaron: se restaura su contenido original.
+        const original: ComposeEmailRequest = {
+          mode: "draft",
+          draftId,
+          to: initialDraft.to,
+          cc: initialDraft.cc,
+          bcc: initialDraft.bcc,
+          recipientFirstName: initialDraft.recipientFirstName,
+          recipientType: initialDraft.recipientType,
+          subject: initialDraft.subject,
+          bodyText: initialDraft.bodyText,
+          signature: initialDraft.signature,
+          ctaLabel: initialDraft.ctaLabel,
+          ctaUrl: initialDraft.ctaUrl,
+          attachments: initialDraft.attachments.map(({ fileName, storagePath, contentType, size }) => ({ fileName, storagePath, contentType, size })),
+          caseRef: initialDraft.caseRef,
+          scheduledFor: null,
+        };
+        void enqueue(() => callEmailApi(user, draftUrl, { method: "POST", body: original })).catch(() => undefined);
+      }
+    }
+    onClose();
+  };
+
+  // Esc: el menú de programar maneja su propio Esc.
+  useEffect(() => {
+    escRef.current = () => {
+      if (dialog) setDialog(null);
+      else if (scheduleOpen) return;
+      else if (templatesOpen) setTemplatesOpen(false);
+      else requestClose();
+    };
+  });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") escRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // ── Presentación ──
+  const saveLabel =
+    saveState === "saving"
+      ? "Guardando borrador…"
+      : saveState === "error"
+        ? "No se pudo guardar el borrador"
+        : lastSavedAt && !dirty
+          ? `Borrador guardado a las ${lastSavedAt.getHours() % 12 || 12}:${String(lastSavedAt.getMinutes()).padStart(2, "0")} ${lastSavedAt.getHours() < 12 ? "AM" : "PM"}`
+          : dirty
+            ? "Cambios sin guardar"
+            : "";
+
+  const previewRecipients = to.length > 0 ? to.join(", ") : "—";
+
+  return (
+    <div
+      className="fixed inset-0 z-[100] flex items-center justify-center p-2 sm:p-4 bg-black/80 backdrop-blur-sm"
+      onMouseDown={(e) => {
+        backdropDownRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (backdropDownRef.current && e.target === e.currentTarget) requestClose();
+      }}
+    >
+      <motion.div
+        initial={{ opacity: 0, scale: 0.97 }}
+        animate={{ opacity: 1, scale: 1 }}
+        exit={{ opacity: 0, scale: 0.97 }}
+        ref={panelRef}
+        tabIndex={-1}
+        onKeyDown={(e) => trapTabKey(e, panelRef.current)}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Redactor de correos"
+        className="relative outline-none bg-[#0A182D] border border-rose-500/30 rounded-3xl w-full max-w-6xl h-[94vh] flex flex-col overflow-hidden shadow-2xl"
+      >
+        {/* Encabezado */}
+        <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-gray-800 shrink-0">
+          <div className="min-w-0">
+            <span className="text-[10px] font-mono font-bold text-rose-400 uppercase tracking-widest">Centro de Rondas</span>
+            <h3 className="text-lg font-extrabold text-white mt-0.5 truncate">
+              Redactor de Correos{caseRef?.clientName ? ` — ${caseRef.clientName}` : ""}
+            </h3>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMobileView((v) => (v === "edit" ? "preview" : "edit"))}
+              className="lg:hidden inline-flex items-center gap-1.5 px-3 py-2 bg-[#05101F] border border-gray-800 hover:border-rose-500/40 rounded-xl text-[11px] font-bold text-gray-300"
+            >
+              {mobileView === "edit" ? <Eye size={13} /> : <Pencil size={13} />}
+              {mobileView === "edit" ? "Vista previa" : "Editar"}
+            </button>
+            <button
+              type="button"
+              onClick={requestClose}
+              disabled={phase === "undo" || phase === "sending"}
+              aria-label="Cerrar"
+              className="p-2 rounded-xl bg-gray-800 hover:bg-gray-700 text-gray-400 hover:text-white disabled:opacity-40"
+            >
+              <X size={18} />
+            </button>
+          </div>
+        </div>
+
+        {/* Cuerpo: formulario + vista previa */}
+        <div className="flex-1 min-h-0 flex">
+          <div className={`flex-1 min-w-0 overflow-y-auto p-5 ${mobileView === "preview" ? "hidden lg:block" : ""}`}>
+            <fieldset disabled={locked} className={`min-w-0 space-y-4 border-0 p-0 m-0 ${locked ? "opacity-60" : ""}`}>
+              {/* Tipo de destinatario + saludo */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor={fid("type")} className={LABEL_CLASS}>Destinatario</label>
+                  <select id={fid("type")} value={recipientType} onChange={(e) => changeRecipientType(e.target.value as OutboundRecipientType)} className={INPUT_CLASS}>
+                    {RECIPIENT_TYPE_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor={fid("greeting")} className={LABEL_CLASS}>Saludo (“Hola …”)</label>
+                  <input
+                    id={fid("greeting")}
+                    value={greeting}
+                    onChange={(e) => {
+                      setGreetingOverride(e.target.value);
+                      touch();
+                    }}
+                    placeholder="Primer nombre de quien recibe"
+                    className={INPUT_CLASS}
+                  />
+                </div>
+              </div>
+
+              {/* Para / Cc / Cco */}
+              <div className="space-y-3">
+                <RecipientField inputId={fid("to")} label="Para" values={to} onChange={(n) => applyRecipients("to", n)} input={toInput} onInputChange={setToInput} suggestions={suggestions} />
+                {!showCcBcc ? (
+                  <button type="button" onClick={() => setShowCcBcc(true)} className="text-[11px] font-bold text-rose-400 hover:text-rose-300">
+                    + Cc / Cco
+                  </button>
+                ) : (
+                  <>
+                    <RecipientField inputId={fid("cc")} label="Cc" values={cc} onChange={(n) => applyRecipients("cc", n)} input={ccInput} onInputChange={setCcInput} />
+                    <RecipientField inputId={fid("bcc")} label="Cco (copia oculta)" values={bcc} onChange={(n) => applyRecipients("bcc", n)} input={bccInput} onInputChange={setBccInput} />
+                  </>
+                )}
+              </div>
+
+              {/* Plantillas + asunto */}
+              <div className="space-y-2">
+                <div className="flex items-end justify-between gap-3">
+                  <label htmlFor={fid("subject")} className={`${LABEL_CLASS} mb-0`}>Asunto</label>
+                  <div className="relative" ref={templatesRef}>
+                    <button
+                      type="button"
+                      onClick={() => setTemplatesOpen((v) => !v)}
+                      aria-expanded={templatesOpen}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-[#05101F] border border-gray-800 hover:border-rose-500/40 rounded-lg text-[11px] font-bold text-gray-300 hover:text-white transition-colors"
+                    >
+                      <LayoutTemplate size={12} className="text-rose-400" /> Plantillas rápidas <ChevronDown size={12} />
+                    </button>
+                    {templatesOpen && (
+                      <div className="absolute right-0 top-full mt-1.5 z-40 w-72 max-w-[calc(100vw-3rem)] bg-[#0A182D] border border-gray-700 rounded-2xl p-1.5 shadow-2xl">
+                        {EMAIL_TEMPLATES.map((t) => (
+                          <button
+                            key={t.key}
+                            type="button"
+                            onClick={() => pickTemplate(t)}
+                            className="w-full text-left px-3 py-2 rounded-xl hover:bg-rose-500/10 transition-colors"
+                          >
+                            <span className="block text-xs font-bold text-white">{t.label}</span>
+                            <span className="block text-[10px] text-gray-500">{t.description}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <input
+                  id={fid("subject")}
+                  value={subject}
+                  onChange={(e) => {
+                    setSubject(e.target.value);
+                    touch();
+                  }}
+                  maxLength={MAX_SUBJECT_LENGTH + 50}
+                  placeholder="Asunto del correo"
+                  className={INPUT_CLASS}
+                />
+                {subject.length > MAX_SUBJECT_LENGTH - 40 && (
+                  <p className={`text-[10px] ${subject.length > MAX_SUBJECT_LENGTH ? "text-red-300" : "text-gray-500"}`}>
+                    {subject.length} / {MAX_SUBJECT_LENGTH}
+                  </p>
+                )}
+              </div>
+
+              {/* Mensaje */}
+              <div>
+                <label htmlFor={fid("body")} className={LABEL_CLASS}>Mensaje</label>
+                <textarea
+                  id={fid("body")}
+                  ref={bodyRef}
+                  value={bodyText}
+                  onChange={(e) => {
+                    setBodyText(e.target.value);
+                    touch();
+                  }}
+                  placeholder={"Escribe tu mensaje. Deja una línea en blanco para separar párrafos.\nNo hace falta poner el saludo: se agrega solo (“Hola …”)."}
+                  className="w-full bg-[#05101F] border border-gray-800 rounded-xl px-3.5 py-3 text-[13px] leading-relaxed text-white placeholder-gray-600 focus:outline-none focus:border-rose-500/50 resize-none overflow-hidden disabled:opacity-60"
+                />
+                {bodyText.length > MAX_BODY_LENGTH - 3000 && (
+                  <p className={`text-[10px] mt-1 ${bodyText.length > MAX_BODY_LENGTH ? "text-red-300" : "text-gray-500"}`}>
+                    {bodyText.length.toLocaleString("es")} / {MAX_BODY_LENGTH.toLocaleString("es")}
+                  </p>
+                )}
+              </div>
+
+              {/* Firma */}
+              <div>
+                <label htmlFor={fid("signature")} className={LABEL_CLASS}>Firma</label>
+                <input
+                  id={fid("signature")}
+                  value={signature}
+                  onChange={(e) => {
+                    setSignatureOverride(e.target.value);
+                    touch();
+                  }}
+                  placeholder="Tu nombre — Emprende 360"
+                  className={INPUT_CLASS}
+                />
+              </div>
+
+              {/* Botón (CTA) opcional */}
+              <div>
+                {!showCta ? (
+                  <button type="button" onClick={() => setShowCta(true)} className="inline-flex items-center gap-1.5 text-[11px] font-bold text-rose-400 hover:text-rose-300">
+                    <Link2 size={12} /> Agregar un botón con enlace
+                  </button>
+                ) : (
+                  <div className="bg-[#05101F] border border-gray-800 rounded-xl p-3 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <p className="text-[10px] uppercase font-bold text-gray-400 flex items-center gap-1.5">
+                        <Link2 size={11} className="text-rose-400" /> Botón con enlace (opcional)
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowCta(false);
+                          setCtaLabel("");
+                          setCtaUrl("");
+                          touch();
+                        }}
+                        className="text-[11px] text-gray-500 hover:text-white"
+                      >
+                        Quitar
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <input
+                        value={ctaLabel}
+                        onChange={(e) => {
+                          setCtaLabel(e.target.value);
+                          touch();
+                        }}
+                        placeholder="Texto del botón (ej. Ver documento)"
+                        aria-label="Texto del botón"
+                        maxLength={60}
+                        className="w-full bg-[#0A182D] border border-gray-800 rounded-lg px-3 py-2 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-rose-500/50"
+                      />
+                      <input
+                        value={ctaUrl}
+                        onChange={(e) => {
+                          setCtaUrl(e.target.value);
+                          touch();
+                        }}
+                        type="url"
+                        placeholder="https://…"
+                        aria-label="Enlace del botón"
+                        className="w-full bg-[#0A182D] border border-gray-800 rounded-lg px-3 py-2 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-rose-500/50"
+                      />
+                    </div>
+                    {ctaUrl.trim() && !isHttpsUrl(ctaUrl) && <p className="text-[11px] text-amber-300">El enlace debe empezar con https://</p>}
+                  </div>
+                )}
+              </div>
+
+              {/* Adjuntos */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className={`${LABEL_CLASS} mb-0`}>Adjuntos</span>
+                  <span className="text-[10px] text-gray-500">
+                    PDF, JPG, PNG o WEBP · hasta {MAX_ATTACHMENT_BYTES / 1024 / 1024} MB cada uno · máx. {MAX_ATTACHMENTS} archivos ({MAX_TOTAL_ATTACHMENT_BYTES / 1024 / 1024} MB en total)
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {ATTACHMENT_HINTS.map((h) => {
+                    const used = hintsUsed.includes(h.key);
+                    return (
+                      <button
+                        key={h.key}
+                        type="button"
+                        onClick={() => {
+                          pendingHintRef.current = h.key;
+                          fileInputRef.current?.click();
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-[11px] font-bold transition-colors ${
+                          used
+                            ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                            : "bg-cyan-500/5 border-cyan-500/30 text-cyan-300 hover:bg-cyan-500/10"
+                        }`}
+                      >
+                        {used ? <Check size={12} /> : <Paperclip size={12} />} {h.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    if (!dragging && !locked) setDragging(true);
+                  }}
+                  onDragLeave={() => setDragging(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragging(false);
+                    if (locked) return;
+                    addFiles(Array.from(e.dataTransfer.files));
+                  }}
+                  onClick={() => {
+                    if (locked) return;
+                    pendingHintRef.current = undefined;
+                    fileInputRef.current?.click();
+                  }}
+                  role="button"
+                  tabIndex={locked ? -1 : 0}
+                  aria-disabled={locked}
+                  onKeyDown={(e) => {
+                    if (locked) return;
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      pendingHintRef.current = undefined;
+                      fileInputRef.current?.click();
+                    }
+                  }}
+                  className={`flex items-center justify-center gap-2 px-4 py-5 border border-dashed rounded-xl cursor-pointer text-xs transition-colors ${
+                    dragging ? "border-rose-400 bg-rose-500/10 text-rose-200" : "border-gray-700 bg-[#05101F] hover:border-rose-500/40 text-gray-400"
+                  }`}
+                >
+                  <Paperclip size={14} /> Arrastra los archivos aquí o haz clic para seleccionarlos
+                </div>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  accept="application/pdf,image/jpeg,image/png,image/webp"
+                  className="hidden"
+                  onChange={(e) => {
+                    const hint = pendingHintRef.current;
+                    pendingHintRef.current = undefined;
+                    addFiles(Array.from(e.target.files || []), hint);
+                    e.target.value = "";
+                  }}
+                />
+
+                {attachNotes.length > 0 && (
+                  <div className="p-2.5 bg-amber-500/10 border border-amber-500/30 rounded-xl text-[11px] text-amber-200 space-y-0.5">
+                    {attachNotes.map((n, i) => (
+                      <p key={i}>{n}</p>
+                    ))}
+                  </div>
+                )}
+
+                {(attachments.length > 0 || uploads.length > 0) && (
+                  <ul className="space-y-1.5">
+                    {attachments.map((a) => (
+                      <li key={a.storagePath} className="flex items-center gap-3 px-3 py-2 bg-[#05101F] border border-gray-800 rounded-xl">
+                        {a.contentType === "application/pdf" ? <FileText size={16} className="text-rose-400 shrink-0" /> : <ImageIcon size={16} className="text-cyan-400 shrink-0" />}
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-bold text-white truncate">{a.fileName}</p>
+                          <p className="text-[10px] text-gray-500">
+                            {typeLabel(a.contentType)} · {formatBytes(a.size)}
+                          </p>
+                        </div>
+                        <button type="button" onClick={() => removeAttachment(a)} aria-label={`Quitar ${a.fileName}`} className="p-1.5 rounded-lg text-gray-500 hover:text-red-300 hover:bg-red-500/10">
+                          <Trash2 size={14} />
+                        </button>
+                      </li>
+                    ))}
+                    {uploads.map((u) => (
+                      <li key={u.id} className="px-3 py-2 bg-[#05101F] border border-gray-800 rounded-xl space-y-1.5">
+                        <div className="flex items-center gap-3">
+                          {u.file.type === "application/pdf" ? <FileText size={16} className="text-rose-400 shrink-0" /> : <ImageIcon size={16} className="text-cyan-400 shrink-0" />}
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-bold text-white truncate">{u.file.name}</p>
+                            <p className="text-[10px] text-gray-500">
+                              {typeLabel(u.file.type)} · {formatBytes(u.file.size)}
+                              {!u.error && ` · Subiendo… ${Math.round(u.progress * 100)}%`}
+                            </p>
+                          </div>
+                          {u.error ? (
+                            <div className="flex items-center gap-1">
+                              <button type="button" onClick={() => retryUpload(u)} aria-label="Reintentar" className="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800">
+                                <RotateCcw size={14} />
+                              </button>
+                              <button type="button" onClick={() => setUploads((prev) => prev.filter((x) => x.id !== u.id))} aria-label="Quitar" className="p-1.5 rounded-lg text-gray-500 hover:text-red-300 hover:bg-red-500/10">
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          ) : (
+                            <Loader2 size={14} className="animate-spin text-rose-400 shrink-0" />
+                          )}
+                        </div>
+                        {u.error ? (
+                          <p className="text-[11px] text-red-300">{u.error}</p>
+                        ) : (
+                          <div className="h-1 bg-gray-800 rounded-full overflow-hidden">
+                            <div className="h-full bg-rose-400 transition-all duration-200" style={{ width: `${Math.round(u.progress * 100)}%` }} />
+                          </div>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              {/* Copia para mí */}
+              <label className="flex items-center gap-2 text-xs text-gray-300 cursor-pointer w-fit">
+                <input type="checkbox" checked={sendCopyToMe} onChange={(e) => setSendCopyToMe(e.target.checked)} className="accent-rose-500" />
+                Enviarme una copia
+              </label>
+            </fieldset>
+          </div>
+
+          {/* Vista previa */}
+          <aside
+            className={`lg:w-[440px] xl:w-[480px] shrink-0 border-l border-gray-800 bg-[#071221] flex-col min-h-0 ${
+              mobileView === "preview" ? "flex w-full" : "hidden lg:flex"
+            }`}
+          >
+            <div className="px-4 py-3 border-b border-gray-800 shrink-0">
+              <div className="flex items-center justify-between">
+                <p className="text-[10px] uppercase font-bold tracking-wider text-gray-400 flex items-center gap-1.5">
+                  <Eye size={12} className="text-rose-400" /> Vista previa
+                </p>
+                {previewLoading && <Loader2 size={13} className="animate-spin text-gray-500" />}
+              </div>
+              <p className="text-[11px] text-gray-500 mt-1 truncate">
+                <span className="text-gray-400">Para:</span> {previewRecipients}
+              </p>
+              <p className="text-[11px] text-gray-300 truncate font-bold">{subject.trim() || "(Sin asunto)"}</p>
+            </div>
+            <div className="flex-1 min-h-0 p-3">
+              {previewHtml ? (
+                <iframe title="Vista previa del correo" srcDoc={previewHtml} sandbox="" className="w-full h-full rounded-xl bg-[#05101F] border border-gray-800" />
+              ) : (
+                <div className="h-full rounded-xl border border-dashed border-gray-800 flex items-center justify-center text-[11px] text-gray-500 text-center px-6">
+                  {previewError || "Generando la vista previa…"}
+                </div>
+              )}
+            </div>
+            {previewError && previewHtml && <p className="px-4 pb-3 text-[10px] text-amber-300">{previewError}</p>}
+          </aside>
+        </div>
+
+        {/* Errores */}
+        {formError && (
+          <div role="alert" className="mx-5 mb-0 mt-2 p-3 bg-red-500/10 border border-red-500/30 rounded-xl text-xs text-red-300 flex items-start gap-2 shrink-0">
+            <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+            <span className="flex-1">{formError}</span>
+            <button type="button" onClick={() => setFormError("")} aria-label="Cerrar aviso" className="text-red-300 hover:text-white">
+              <X size={13} />
+            </button>
+          </div>
+        )}
+
+        {/* Pie: guardado + enviar */}
+        <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-t border-gray-800 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => void saveDraft()}
+              disabled={locked || !hasContent || saveState === "saving" || uploadingCount > 0}
+              title={uploadingCount > 0 ? "Espera a que terminen de subirse los archivos" : undefined}
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-[#05101F] hover:bg-gray-800 disabled:opacity-40 text-gray-300 border border-gray-800 rounded-xl text-[11px] font-bold transition-colors shrink-0"
+            >
+              {saveState === "saving" ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />} Guardar borrador
+            </button>
+            <span className={`text-[11px] truncate hidden sm:block ${saveState === "error" ? "text-red-300" : "text-gray-500"}`}>{saveLabel}</span>
+          </div>
+
+          <div className="relative inline-flex shrink-0">
+            <button
+              type="button"
+              onClick={() => startAction({ kind: "send" })}
+              disabled={locked}
+              className="inline-flex items-center gap-2 pl-5 pr-4 py-2.5 bg-rose-500 hover:bg-rose-400 disabled:bg-gray-700 disabled:text-gray-500 text-black font-extrabold rounded-l-xl text-xs transition-colors"
+            >
+              {phase === "sending" ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />} Enviar
+            </button>
+            <button
+              type="button"
+              data-schedule-trigger
+              onClick={() => setScheduleOpen((v) => !v)}
+              disabled={locked}
+              aria-label="Programar envío"
+              aria-haspopup="dialog"
+              aria-expanded={scheduleOpen}
+              title="Programar envío"
+              className="px-2.5 bg-rose-500 hover:bg-rose-400 disabled:bg-gray-700 disabled:text-gray-500 text-black rounded-r-xl border-l border-black/25 transition-colors"
+            >
+              <ChevronDown size={15} />
+            </button>
+            {scheduleOpen && (
+              <ScheduleSendMenu
+                busy={locked}
+                onClose={() => setScheduleOpen(false)}
+                onPick={(date) => {
+                  setScheduleOpen(false);
+                  startAction({ kind: "schedule", date });
+                }}
+              />
+            )}
+          </div>
+        </div>
+
+        {/* Barra "Enviando… Deshacer" / "Programando…" */}
+        {(phase === "undo" || phase === "sending") && (
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            role="status"
+            aria-live="polite"
+            className="absolute bottom-20 left-1/2 -translate-x-1/2 z-30 w-[min(92%,420px)] bg-[#05101F] border border-rose-500/40 rounded-xl shadow-2xl overflow-hidden"
+          >
+            <div className="flex items-center justify-between gap-4 px-4 py-3">
+              <span className="flex items-center gap-2 text-xs font-bold text-white">
+                <Loader2 size={14} className="animate-spin text-rose-400" />
+                {phase === "undo" ? "Enviando…" : "Procesando…"}
+              </span>
+              {phase === "undo" && (
+                <button type="button" onClick={undoSend} className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 rounded-lg text-xs font-extrabold">
+                  <Undo2 size={13} /> Deshacer
+                </button>
+              )}
+            </div>
+            {phase === "undo" && (
+              <motion.div className="h-0.5 bg-rose-400" initial={{ width: "100%" }} animate={{ width: "0%" }} transition={{ duration: UNDO_MS / 1000, ease: "linear" }} />
+            )}
+          </motion.div>
+        )}
+
+        {/* Diálogos (descartar / plantilla / adjunto olvidado) */}
+        {dialog && (
+          <div className="absolute inset-0 z-40 flex items-center justify-center p-4 bg-black/60" onClick={() => setDialog(null)}>
+            <div role="alertdialog" onClick={(e) => e.stopPropagation()} className="w-full max-w-sm bg-[#0A182D] border border-gray-700 rounded-2xl p-5 space-y-4 shadow-2xl">
+              {dialog.kind === "discard" && (
+                <>
+                  <div>
+                    <h4 className="text-sm font-extrabold text-white">¿Qué hacemos con este correo?</h4>
+                    <p className="text-xs text-gray-400 mt-1">Tienes cambios sin guardar. Puedes guardarlo como borrador y seguir después desde la Bandeja de salida.</p>
+                    {uploadingCount > 0 && (
+                      <p className="text-[11px] text-amber-300 mt-2">Hay archivos que todavía se están subiendo. Espera a que terminen para guardar el borrador con ellos.</p>
+                    )}
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    <button
+                      type="button"
+                      disabled={uploadingCount > 0}
+                      onClick={() => void saveAndClose()}
+                      className="px-4 py-2.5 bg-rose-500 hover:bg-rose-400 disabled:bg-gray-700 disabled:text-gray-500 disabled:cursor-not-allowed text-black font-extrabold rounded-xl text-xs"
+                    >
+                      Guardar borrador
+                    </button>
+                    <button type="button" onClick={discardAndClose} className="px-4 py-2.5 bg-red-500/10 hover:bg-red-500/20 text-red-300 border border-red-500/30 font-bold rounded-xl text-xs">
+                      {existedOnServer ? "Descartar cambios" : "Descartar"}
+                    </button>
+                    <button type="button" onClick={() => setDialog(null)} className="px-4 py-2.5 bg-[#05101F] hover:bg-gray-800 text-gray-300 border border-gray-800 font-bold rounded-xl text-xs">
+                      Seguir editando
+                    </button>
+                  </div>
+                </>
+              )}
+              {dialog.kind === "template" && (
+                <>
+                  <div>
+                    <h4 className="text-sm font-extrabold text-white">¿Reemplazar el contenido?</h4>
+                    <p className="text-xs text-gray-400 mt-1">La plantilla sustituye el asunto y el mensaje que ya escribiste.</p>
+                  </div>
+                  <div className="flex gap-2">
+                    <button type="button" onClick={() => setDialog(null)} className="flex-1 px-4 py-2.5 bg-[#05101F] hover:bg-gray-800 text-gray-300 border border-gray-800 font-bold rounded-xl text-xs">
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const t = EMAIL_TEMPLATES.find((x) => x.key === dialog.key);
+                        setDialog(null);
+                        if (t) applyTemplate(t);
+                      }}
+                      className="flex-1 px-4 py-2.5 bg-rose-500 hover:bg-rose-400 text-black font-extrabold rounded-xl text-xs"
+                    >
+                      Reemplazar
+                    </button>
+                  </div>
+                </>
+              )}
+              {dialog.kind === "noattach" && (
+                <>
+                  <div>
+                    <h4 className="text-sm font-extrabold text-white">¿Olvidaste adjuntar algo?</h4>
+                    <p className="text-xs text-gray-400 mt-1">Tu mensaje menciona un adjunto, pero no hay ningún archivo en este correo.</p>
+                  </div>
+                  <div className="flex gap-2">
+                    <button type="button" onClick={() => setDialog(null)} className="flex-1 px-4 py-2.5 bg-[#05101F] hover:bg-gray-800 text-gray-300 border border-gray-800 font-bold rounded-xl text-xs">
+                      Volver y adjuntar
+                    </button>
+                    <button type="button" onClick={() => commitAction(dialog.action)} className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 bg-rose-500 hover:bg-rose-400 text-black font-extrabold rounded-xl text-xs">
+                      {dialog.action.kind === "schedule" ? <CalendarClock size={13} /> : <Send size={13} />} {dialog.action.kind === "schedule" ? "Programar igual" : "Enviar igual"}
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Confirmación final */}
+        {phase === "done" && done && (
+          <div className="absolute inset-0 z-50 bg-[#0A182D] flex flex-col items-center justify-center gap-3 p-6 text-center">
+            <div className="w-14 h-14 rounded-full bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+              <CheckCircle2 size={28} />
+            </div>
+            <h4 className="text-lg font-extrabold text-white">{done.kind === "schedule" ? "Envío programado" : "Correo enviado"}</h4>
+            <p className="text-sm text-gray-300 max-w-md">{done.text}</p>
+            {done.kind === "schedule" && <p className="text-xs text-gray-500 max-w-md">Puedes verlo, reprogramarlo o cancelarlo desde la Bandeja de salida hasta el momento del envío.</p>}
+            <button type="button" onClick={finish} className="mt-2 px-5 py-2.5 bg-rose-500 hover:bg-rose-400 text-black font-extrabold rounded-xl text-xs">
+              Listo
+            </button>
+          </div>
+        )}
+      </motion.div>
+    </div>
+  );
+}

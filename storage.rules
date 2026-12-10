@@ -1,9 +1,24 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    // Todas las subidas (comprobantes de pago, etc.) pasan por el backend
-    // (Admin SDK, que ignora estas reglas) para poder validar auth, tipo y
-    // tamaño de archivo antes de guardarlos. Sin acceso directo del cliente.
+    // Adjuntos del Redactor de Correos del Centro de Rondas: el navegador sube
+    // DIRECTO a Storage (salta el límite de ~4.5MB de las funciones de Vercel).
+    // Solo se puede CREAR bajo la carpeta del propio usuario; nunca leer, editar
+    // ni borrar desde el cliente. El servidor (Admin SDK, ignora estas reglas)
+    // exige permiso de staff para enviar, vuelve a validar tamaño/tipo y que la
+    // ruta sea del usuario antes de usar el archivo, y limpia los archivos que
+    // queden sin usar (pruneDraftFolder).
+    match /outbound-emails/{uid}/{draftId}/{fileName} {
+      allow create: if request.auth != null
+                    && request.auth.uid == uid
+                    && request.resource.size <= 15 * 1024 * 1024
+                    && request.resource.contentType in ['application/pdf', 'image/jpeg', 'image/png', 'image/webp']
+                    && fileName.size() < 200;
+      allow read, update, delete: if false;
+    }
+
+    // Todo lo demás (comprobantes de pago, etc.) pasa por el backend (Admin
+    // SDK) para validar auth, tipo y tamaño. Sin acceso directo del cliente.
     match /{allPaths=**} {
       allow read, write: if false;
     }

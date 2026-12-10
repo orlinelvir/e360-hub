@@ -1,6 +1,7 @@
 import { initializeApp, getApps, getApp } from "firebase/app";
 import { getAuth, GoogleAuthProvider, Auth } from "firebase/auth";
 import { getFirestore, Firestore } from "firebase/firestore";
+import { getStorage, FirebaseStorage } from "firebase/storage";
 
 // Credenciales por defecto para evitar errores en trabajadores de prerenderizado estático (SSG) de Next.js
 const DUMMY_API_KEY = "AIzaSyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q";
@@ -19,6 +20,7 @@ const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
 let auth: Auth;
 let db: Firestore;
+let storage: FirebaseStorage;
 
 try {
   auth = getAuth(app);
@@ -34,6 +36,13 @@ try {
   db = null as unknown as Firestore;
 }
 
+try {
+  storage = getStorage(app);
+} catch (e) {
+  console.warn("⚠️ Fallback en inicialización de Firebase Storage para prerenderizado:", e);
+  storage = null as unknown as FirebaseStorage;
+}
+
 const googleProvider = new GoogleAuthProvider();
 
-export { app, auth, db, googleProvider };
+export { app, auth, db, storage, googleProvider };

@@ -287,6 +287,13 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Redactor de Correos del Centro de Rondas — correos enviados/programados/
+    // borradores. Solo Admin SDK (/api/credit-repair/emails); ni un admin
+    // logueado lee/escribe esto directo desde el navegador.
+    match /outboundEmails/{id} {
+      allow read, write: if false;
+    }
+
     // Centro de Rondas (Reparación de Crédito) — roster de clientes que NO
     // están nesteados bajo un broker (sin broker real detrás, o el propio
     // broker es el cliente). Todo pasa por /api/credit-repair/* (Admin SDK,

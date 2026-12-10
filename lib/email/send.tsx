@@ -15,6 +15,7 @@ import NewCaseStaffEmail from "./templates/NewCaseStaffEmail";
 import TicketUpdateEmail, { TicketUpdateKind } from "./templates/TicketUpdateEmail";
 import TaxAutomationEmail from "./templates/TaxAutomationEmail";
 import RoundReportEmail, { RoundReportEmailProps, RoundReportRecipientType } from "./templates/RoundReportEmail";
+import CustomMessageEmail from "./templates/CustomMessageEmail";
 
 /**
  * Envío de notificaciones al broker. Nunca debe tumbar la acción principal
@@ -585,7 +586,10 @@ export async function sendRoundReportEmail(params: RoundReportEmailParams): Prom
   } - ${params.clientName}`;
 
   try {
-    await resend.emails.send({
+    // resend.emails.send NO lanza excepción ante errores de la API (dominio sin
+    // verificar, adjunto inválido, etc.): devuelve { data, error }. Hay que
+    // revisarlo, o un envío rechazado se reportaría como enviado.
+    const { error } = await resend.emails.send({
       from: EMAIL_FROM,
       to: params.to,
       subject,
@@ -610,9 +614,94 @@ export async function sendRoundReportEmail(params: RoundReportEmailParams): Prom
         ? { attachments: params.attachments.map((a) => ({ filename: a.filename, content: a.content })) }
         : {}),
     });
+    if (error) {
+      console.error("Resend rechazó el email de reporte de ronda:", error);
+      return { sent: false, error: error.message || "Resend rechazó el correo." };
+    }
     return { sent: true };
   } catch (err) {
     console.error("Error enviando email de reporte de ronda:", err);
+    const message = err instanceof Error ? err.message : "Error desconocido al enviar el correo.";
+    return { sent: false, error: message };
+  }
+}
+
+interface CustomEmailParams {
+  to: string[];
+  cc?: string[];
+  bcc?: string[];
+  replyTo?: string | string[];
+  subject: string;
+  recipientFirstName: string;
+  bodyText: string;
+  signature?: string;
+  ctaLabel?: string | null;
+  ctaUrl?: string | null;
+  attachments?: { filename: string; content: Buffer; contentType?: string }[];
+  /** ISO 8601 UTC (máx. 30 días); si se omite el correo sale de inmediato. */
+  scheduledAt?: string;
+  idempotencyKey?: string;
+}
+
+export interface CustomEmailResult {
+  sent: boolean;
+  /** id del correo en Resend (también cuando solo quedó programado). */
+  id?: string;
+  error?: string;
+  /** Código del error de Resend (ej. "validation_error"), útil para decidir el mensaje al usuario. */
+  errorName?: string;
+}
+
+// Redactor de Correos del Centro de Rondas: mensaje libre escrito por el staff
+// (sin IA), con adjuntos y envío inmediato o programado. Igual que
+// sendRoundReportEmail, reporta el resultado real porque quien llama decide
+// qué estado guardar según haya salido o no — y revisa el { error } que
+// devuelve Resend, porque send() no lanza excepciones por errores de la API.
+export async function sendCustomEmail(params: CustomEmailParams): Promise<CustomEmailResult> {
+  const resend = getResendClient();
+  if (!resend) return { sent: false, error: "Resend no está configurado en el servidor (falta RESEND_API_KEY)." };
+  if (!params.to || params.to.length === 0) return { sent: false, error: "No hay un correo de destino." };
+
+  try {
+    const { data, error } = await resend.emails.send(
+      {
+        from: EMAIL_FROM,
+        to: params.to,
+        ...(params.cc && params.cc.length > 0 ? { cc: params.cc } : {}),
+        ...(params.bcc && params.bcc.length > 0 ? { bcc: params.bcc } : {}),
+        ...(params.replyTo && params.replyTo.length > 0 ? { replyTo: params.replyTo } : {}),
+        subject: params.subject,
+        react: (
+          <CustomMessageEmail
+            recipientFirstName={params.recipientFirstName}
+            bodyText={params.bodyText}
+            signature={params.signature}
+            ctaLabel={params.ctaLabel}
+            ctaUrl={params.ctaUrl}
+            attachmentNames={(params.attachments || []).map((a) => a.filename)}
+          />
+        ),
+        tags: [{ name: "type", value: "credit_repair_custom" }],
+        ...(params.attachments && params.attachments.length > 0
+          ? {
+              attachments: params.attachments.map((a) => ({
+                filename: a.filename,
+                content: a.content,
+                ...(a.contentType ? { contentType: a.contentType } : {}),
+              })),
+            }
+          : {}),
+        ...(params.scheduledAt ? { scheduledAt: params.scheduledAt } : {}),
+      },
+      params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : undefined
+    );
+    if (error) {
+      console.error("Resend rechazó el correo personalizado:", error);
+      return { sent: false, error: error.message || "Resend rechazó el correo.", errorName: error.name };
+    }
+    return { sent: true, id: data?.id };
+  } catch (err) {
+    console.error("Error enviando correo personalizado:", err);
     const message = err instanceof Error ? err.message : "Error desconocido al enviar el correo.";
     return { sent: false, error: message };
   }

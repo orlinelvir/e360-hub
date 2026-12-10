@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, type ReactNode } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Scale,
@@ -20,9 +20,18 @@ import {
   ShieldAlert,
   AlertTriangle,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  Users,
+  LayoutDashboard,
+  Inbox,
+  PenSquare
 } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
+import type { OutboundCaseRef, OutboundEmailRecord } from "@/lib/credit-repair/email-types";
+import CreditRepairPipeline from "./credit-repair/CreditRepairPipeline";
+import type { OverviewCase } from "./credit-repair/overview-types";
+import EmailComposerModal, { callEmailApi, type ComposerPrefill } from "./credit-repair/EmailComposerModal";
+import EmailOutbox from "./credit-repair/EmailOutbox";
 import { readPdfFile, looksScanned, pdfPagesToImages, compressImageFile, blobToBase64 } from "./credit-report/pdf-reader";
 
 // Debe coincidir con MAX_IMAGES del lado del servidor
@@ -96,6 +105,71 @@ function caseRefParams(c: UnifiedCase): string {
   return `brokerId=${encodeURIComponent(c.brokerId!)}&clientId=${encodeURIComponent(c.clientId!)}`;
 }
 
+type RondasView = "clientes" | "panorama" | "bandeja";
+
+const VIEW_STORAGE_KEY = "creditRepairRoundsView";
+const VALID_VIEWS: RondasView[] = ["clientes", "panorama", "bandeja"];
+
+// Apertura del Redactor de Correos: `key` fuerza un montaje nuevo cada vez.
+interface EmailComposerState {
+  key: number;
+  prefill?: ComposerPrefill;
+  initialDraft?: OutboundEmailRecord;
+}
+
+function firstNameOf(fullName?: string): string {
+  return (fullName || "").trim().split(/\s+/)[0] || "";
+}
+
+/** Convierte una fila del Panorama en el caso que esperan los modales existentes. */
+function overviewToUnified(c: OverviewCase): UnifiedCase {
+  return {
+    kind: c.kind,
+    key: c.key,
+    brokerId: c.brokerId,
+    clientId: c.clientId,
+    rosterClientId: c.rosterClientId,
+    name: c.name,
+    email: c.email,
+    phone: c.phone,
+    status: c.status,
+    currentRoundNumber: c.currentRoundNumber,
+    brokerName: c.brokerName,
+    brokerEmail: c.brokerEmail,
+    monitoringStatus: c.monitoringStatus,
+    feeRoundStatus: c.feeRoundStatus,
+    existingPlatform: c.existingPlatform
+  };
+}
+
+/** Datos con los que se abre el Redactor para un cliente: al broker si lo tiene, si no al cliente directo. */
+function buildCasePrefill(c: UnifiedCase): ComposerPrefill {
+  const brokerEmail = (c.brokerEmail || "").trim();
+  const clientEmail = (c.email || "").trim();
+  const caseRef: OutboundCaseRef =
+    c.kind === "roster"
+      ? { kind: "roster", rosterClientId: c.rosterClientId, clientName: c.name, brokerName: c.brokerName }
+      : { kind: "admitted", brokerId: c.brokerId, clientId: c.clientId, clientName: c.name, brokerName: c.brokerName };
+
+  if (brokerEmail) {
+    const isSelf = brokerEmail.toLowerCase() === clientEmail.toLowerCase();
+    return {
+      to: [brokerEmail],
+      recipientFirstName: firstNameOf(c.brokerName) || firstNameOf(c.name),
+      recipientType: isSelf ? "self" : "broker",
+      caseRef,
+      roundNumber: c.currentRoundNumber || undefined
+    };
+  }
+  return {
+    to: clientEmail ? [clientEmail] : [],
+    recipientFirstName: firstNameOf(c.name),
+    recipientType: "client_direct",
+    caseRef,
+    roundNumber: c.currentRoundNumber || undefined
+  };
+}
+
 export default function CreditRepairRoundsSection() {
   const { user } = useAuth();
   const [cases, setCases] = useState<UnifiedCase[] | null>(null);
@@ -106,6 +180,55 @@ export default function CreditRepairRoundsSection() {
   const [composerCase, setComposerCase] = useState<UnifiedCase | null>(null);
   const [historyCase, setHistoryCase] = useState<UnifiedCase | null>(null);
   const [monitoringCase, setMonitoringCase] = useState<UnifiedCase | null>(null);
+  const [view, setView] = useState<RondasView>("clientes");
+  const [emailComposer, setEmailComposer] = useState<EmailComposerState | null>(null);
+  const [emailRefreshKey, setEmailRefreshKey] = useState(0);
+  const [scheduledCount, setScheduledCount] = useState<number | null>(null);
+
+  const openEmailComposer = useCallback((prefill?: ComposerPrefill, initialDraft?: OutboundEmailRecord) => {
+    setEmailComposer({ key: Date.now(), prefill, initialDraft });
+  }, []);
+
+  const changeView = useCallback((next: RondasView) => {
+    setView(next);
+    try {
+      sessionStorage.setItem(VIEW_STORAGE_KEY, next);
+    } catch {
+      /* sessionStorage no disponible: la pestaña simplemente no se recuerda */
+    }
+  }, []);
+
+  useEffect(() => {
+    // Restaura la pestaña elegida (setTimeout evita el setState síncrono dentro del efecto).
+    const t = setTimeout(() => {
+      try {
+        const saved = sessionStorage.getItem(VIEW_STORAGE_KEY) as RondasView | null;
+        if (saved && VALID_VIEWS.includes(saved)) setView(saved);
+      } catch {
+        /* ignorar */
+      }
+    }, 0);
+    return () => clearTimeout(t);
+  }, []);
+
+  // Cuenta de correos programados para la insignia de la pestaña "Bandeja de salida".
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    callEmailApi<{ emails: OutboundEmailRecord[] }>(user, "/api/credit-repair/emails?status=scheduled&limit=100")
+      .then((data) => {
+        if (!cancelled) setScheduledCount((data.emails || []).filter((e) => e.status === "scheduled").length);
+      })
+      .catch(() => {
+        if (!cancelled) setScheduledCount(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, emailRefreshKey, view]);
+
+  // Tras enviar/programar un correo o cambiar algo, el Panorama y la Bandeja se vuelven a cargar.
+  const bumpRefresh = useCallback(() => setEmailRefreshKey((k) => k + 1), []);
 
   const load = useCallback(async () => {
     if (!user) return;
@@ -206,16 +329,82 @@ export default function CreditRepairRoundsSection() {
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowAddRoster(true)}
-            className="inline-flex items-center gap-2 px-4 py-2.5 bg-rose-500 hover:bg-rose-400 text-black font-extrabold rounded-xl text-xs transition-colors shrink-0"
-          >
-            <UserPlus size={15} /> Nuevo Cliente Directo
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => openEmailComposer()}
+              className="inline-flex items-center gap-2 px-4 py-2.5 bg-rose-500 hover:bg-rose-400 text-black font-extrabold rounded-xl text-xs transition-colors"
+            >
+              <PenSquare size={15} /> Nuevo correo
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAddRoster(true)}
+              className="inline-flex items-center gap-2 px-4 py-2.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/40 font-extrabold rounded-xl text-xs transition-colors"
+            >
+              <UserPlus size={15} /> Nuevo Cliente Directo
+            </button>
+          </div>
         </div>
       </div>
 
+      <div role="tablist" aria-label="Vista del Centro de Rondas" className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#0A182D] border border-gray-800 rounded-xl">
+        {([
+          { id: "clientes", label: "Clientes", icon: <Users size={14} /> },
+          { id: "panorama", label: "Panorama", icon: <LayoutDashboard size={14} /> },
+          { id: "bandeja", label: "Bandeja de salida", icon: <Inbox size={14} /> }
+        ] as { id: RondasView; label: string; icon: ReactNode }[]).map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            role="tab"
+            aria-selected={view === t.id}
+            onClick={() => changeView(t.id)}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold transition-colors ${
+              view === t.id ? "bg-rose-500/15 text-rose-300 border border-rose-500/40" : "text-gray-400 hover:text-white border border-transparent"
+            }`}
+          >
+            {t.icon} {t.label}
+            {t.id === "bandeja" && scheduledCount !== null && scheduledCount > 0 && (
+              <span
+                title={`${scheduledCount} correo${scheduledCount === 1 ? "" : "s"} programado${scheduledCount === 1 ? "" : "s"}`}
+                className="min-w-[18px] px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] font-extrabold leading-none text-center"
+              >
+                {scheduledCount}
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
+
+      {view === "panorama" && (
+        <CreditRepairPipeline
+          refreshKey={emailRefreshKey}
+          onCompose={(c) => openEmailComposer(buildCasePrefill(overviewToUnified(c)))}
+          onComposeToBroker={(b) =>
+            openEmailComposer({
+              to: b.brokerEmail ? [b.brokerEmail] : [],
+              recipientFirstName: firstNameOf(b.brokerName),
+              recipientType: "broker",
+              caseRef: null
+            })
+          }
+          onNewRound={(c) => setComposerCase(overviewToUnified(c))}
+          onHistory={(c) => setHistoryCase(overviewToUnified(c))}
+          onMonitoring={(c) => setMonitoringCase(overviewToUnified(c))}
+        />
+      )}
+
+      {view === "bandeja" && (
+        <EmailOutbox
+          refreshKey={emailRefreshKey}
+          onEditDraft={(record) => openEmailComposer(undefined, record)}
+          onCompose={() => openEmailComposer()}
+        />
+      )}
+
+      {view === "clientes" && (
+      <>
       <div className="flex items-center gap-2">
         <div className="relative flex-1 max-w-md">
           <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500" />
@@ -288,6 +477,14 @@ export default function CreditRepairRoundsSection() {
                 </button>
                 <button
                   type="button"
+                  onClick={() => openEmailComposer(buildCasePrefill(c))}
+                  title={c.brokerEmail ? "Escribir un correo al broker de este cliente" : "Escribir un correo a este cliente"}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-[#05101F] hover:bg-gray-800 text-gray-300 border border-gray-800 rounded-xl text-[11px] font-bold transition-colors"
+                >
+                  <Mail size={13} /> Correo
+                </button>
+                <button
+                  type="button"
                   onClick={() => setHistoryCase(c)}
                   className="inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-[#05101F] hover:bg-gray-800 text-gray-300 border border-gray-800 rounded-xl text-[11px] font-bold transition-colors"
                 >
@@ -306,9 +503,11 @@ export default function CreditRepairRoundsSection() {
           ))}
         </div>
       )}
+      </>
+      )}
 
       <AnimatePresence>
-        {showAddRoster && <AddRosterClientModal onClose={() => setShowAddRoster(false)} onCreated={() => { setShowAddRoster(false); load(); }} />}
+        {showAddRoster && <AddRosterClientModal onClose={() => setShowAddRoster(false)} onCreated={() => { setShowAddRoster(false); load(); bumpRefresh(); }} />}
       </AnimatePresence>
 
       <AnimatePresence>
@@ -316,7 +515,7 @@ export default function CreditRepairRoundsSection() {
           <RoundComposerModal
             caseItem={composerCase}
             onClose={() => setComposerCase(null)}
-            onSent={() => { setComposerCase(null); load(); }}
+            onSent={() => { setComposerCase(null); load(); bumpRefresh(); }}
           />
         )}
       </AnimatePresence>
@@ -330,7 +529,19 @@ export default function CreditRepairRoundsSection() {
           <MonitoringStatusModal
             caseItem={monitoringCase}
             onClose={() => setMonitoringCase(null)}
-            onUpdated={() => { setMonitoringCase(null); load(); }}
+            onUpdated={() => { setMonitoringCase(null); load(); bumpRefresh(); }}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {emailComposer && (
+          <EmailComposerModal
+            key={emailComposer.key}
+            prefill={emailComposer.prefill}
+            initialDraft={emailComposer.initialDraft}
+            onClose={() => setEmailComposer(null)}
+            onSent={bumpRefresh}
           />
         )}
       </AnimatePresence>
