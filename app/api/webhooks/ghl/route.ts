@@ -5,7 +5,7 @@ import { adminDb } from "@/lib/firebase-admin";
 import { createGHLLocationFromSnapshot } from "@/lib/ghl";
 import { findStaffUidsByRoles, notifyMany, createNotification } from "@/lib/services/notification-service";
 import { mapReviewStatusToPipelineStage, mapGHLStageToHubStatus } from "@/lib/services/case-status";
-import { sendCaseStatusEmail, sendBrokerWelcomeEmail } from "@/lib/email/send";
+import { sendCaseStatusEmail } from "@/lib/email/send";
 import { CaseEmailStatus } from "@/lib/email/templates/CaseStatusEmail";
 import { completeBrokerRegistration } from "@/lib/services/broker-registration";
 import { syncBrokerToCentralGHL } from "@/lib/services/broker-ghl-sync";
@@ -393,11 +393,12 @@ export async function POST(request: Request) {
     }
 
     if (eventType === "payment_completed") {
-      // Reemplaza el paso de correo plano ("Onboarding CRM Email") del
-      // Workflow "payment completed (spanish)" en GHL — el pago no tiene un
-      // orden fijo respecto al registro en el Hub, así que esto cubre los
-      // 2 casos. Confirmado en vivo con Fernando el 2026-10-29 contra el
-      // Workflow real.
+      // Marca el pago y asigna el ID de broker — el pago no tiene un orden
+      // fijo respecto al registro en el Hub, así que esto cubre los 2 casos.
+      // Ojo: el correo de bienvenida/onboarding NO lo manda el Hub desde el
+      // 2026-12-11; es únicamente el paso "Onboarding CRM Email" del
+      // Workflow "payment completed (spanish)" de GHL (plantilla fuente en
+      // public/templates/welcome-email-template.html).
       const email = String(data.contactEmail || "").trim().toLowerCase();
       const firstName = String(data.contactFirstName || "").trim();
       const lastName = String(data.contactLastName || "").trim();
@@ -413,16 +414,10 @@ export async function POST(request: Request) {
 
       if (snap.empty) {
         // Pagó pero todavía no se registró en el Hub — no hay uid al cual
-        // asignarle un brokerId todavía. Se le manda la bienvenida igual
-        // (con el ID marcado como pendiente), y cuando sí se registre,
+        // asignarle un brokerId todavía. Cuando sí se registre,
         // completeBrokerRegistration corre de nuevo y completa lo que falta
         // (es idempotente, ver lib/services/broker-registration.ts).
-        after(() =>
-          sendBrokerWelcomeEmail({
-            brokerEmail: email,
-            brokerName: fallbackName || email
-          })
-        );
+        // El correo de bienvenida lo manda solo GHL (ver nota abajo).
         await webhookLogRef.update({ success: true, reason: "broker_not_registered_yet", email });
         return NextResponse.json({ received: true, matched: false, reason: "broker_not_registered_yet" });
       }
@@ -447,13 +442,6 @@ export async function POST(request: Request) {
 
       const result = await completeBrokerRegistration(brokerDoc.id);
       if (result?.isNewAssignment) {
-        after(() =>
-          sendBrokerWelcomeEmail({
-            brokerEmail: result.email || email,
-            brokerName: result.displayName || fallbackName || email,
-            brokerId: result.brokerId
-          })
-        );
         after(() =>
           syncBrokerToCentralGHL({
             brokerName: result.displayName || fallbackName || email,

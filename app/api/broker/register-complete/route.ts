@@ -1,6 +1,5 @@
 import { NextResponse, after } from "next/server";
 import { verifyAuthToken, adminDb } from "@/lib/firebase-admin";
-import { sendBrokerWelcomeEmail } from "@/lib/email/send";
 import { syncBrokerToCentralGHL } from "@/lib/services/broker-ghl-sync";
 import { completeBrokerRegistration } from "@/lib/services/broker-registration";
 
@@ -28,14 +27,10 @@ export async function POST(request: Request) {
     }
 
     if (result.isNewAssignment) {
-      after(() =>
-        sendBrokerWelcomeEmail({
-          brokerEmail: result.email,
-          brokerName: result.displayName,
-          brokerId: result.brokerId
-        })
-      );
-
+      // El correo de bienvenida/onboarding ya NO lo manda el Hub: se unificó
+      // en uno solo, el del Workflow "payment completed (spanish)" de GHL
+      // (decisión de la reunión del 2026-12-11 — los brokers recibían dos
+      // correos distintos). El ID de broker se ve en Mi Perfil del Hub.
       after(() =>
         syncBrokerToCentralGHL({
           brokerName: result.displayName,
