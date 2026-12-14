@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { BadgeCheck, Check, Copy } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
+import { isValidBrokerId } from "@/lib/broker-id";
 
 // Popup de una sola vez: "Tu ID de Broker E360". Sale cuando el broker acaba de
 // crear su cuenta, y la primera vez que entra un broker con cuenta anterior al
@@ -12,7 +13,7 @@ export default function BrokerIdWelcomeModal() {
   const { profile, markBrokerIdSeen } = useAuth();
   const [copied, setCopied] = useState(false);
 
-  if (!profile?.brokerId) return null;
+  if (!isValidBrokerId(profile?.brokerId)) return null;
 
   const copy = async () => {
     try {

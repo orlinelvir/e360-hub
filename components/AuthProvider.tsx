@@ -11,6 +11,7 @@ import {
   User 
 } from "firebase/auth";
 import { doc, getDoc, setDoc } from "firebase/firestore";
+import { isValidBrokerId } from "@/lib/broker-id";
 import { auth, db, googleProvider } from "@/lib/firebase";
 import { DEFAULT_BROKER_TIER } from "@/lib/constants/broker";
 
@@ -101,7 +102,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             // Red de seguridad: si por lo que sea nunca se llamó (o falló) la
             // vez anterior, cualquier carga de perfil sin brokerId lo vuelve
             // a intentar — barato e idempotente.
-            if (!existingProfile.brokerId) {
+            // Cuenta un ID de relleno viejo ("BRK-360-001") como "sin ID".
+            if (!isValidBrokerId(existingProfile.brokerId)) {
               completeRegistration(token).then((id) => {
                 if (id) setProfile((prev) => (prev ? { ...prev, brokerId: id } : prev));
               });

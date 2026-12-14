@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { verifyAuthToken, adminDb } from "@/lib/firebase-admin";
 import { resolveUserRole, hasPermission } from "@/lib/roles";
 import { completeBrokerRegistration } from "@/lib/services/broker-registration";
+import { isValidBrokerId } from "@/lib/broker-id";
 
 // Cada asignación es una transacción (y consulta Firebase Auth): se hacen de a
 // pocas por llamada para no pasar el tiempo máximo de la función. El botón del
@@ -13,7 +14,8 @@ const BATCH_SIZE = 40;
 // El personal (admin, soporte, etc.) no recibe código de broker.
 function isBrokerWithoutId(data: FirebaseFirestore.DocumentData): boolean {
   const role = data.role || "broker";
-  return role === "broker" && !data.brokerId;
+  // Un ID con formato viejo/de relleno ("BRK-360-001") cuenta como faltante.
+  return role === "broker" && !isValidBrokerId(data.brokerId);
 }
 
 async function authorize(request: Request) {

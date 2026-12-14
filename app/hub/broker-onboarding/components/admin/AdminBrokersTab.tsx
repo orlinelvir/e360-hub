@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
 import { OnboardingStage } from "../../types";
+import { isValidBrokerId } from "@/lib/broker-id";
 
 export interface BrokerItem {
   uid: string;
@@ -86,7 +87,7 @@ export default function AdminBrokersTab({ brokers, loading, onRefresh }: AdminBr
   // Brokers con cuenta anterior al sistema de códigos que todavía no tienen ID.
   // Se les asigna solo cuando entran al Hub; este botón se los da a todos de una vez.
   const missingIds = useMemo(
-    () => brokers.filter((b) => (b.role || "broker") === "broker" && !b.brokerId).length,
+    () => brokers.filter((b) => (b.role || "broker") === "broker" && !isValidBrokerId(b.brokerId)).length,
     [brokers]
   );
   const [isAssigningIds, setIsAssigningIds] = useState(false);

@@ -49,6 +49,7 @@ import TaxOfficeSection from "./components/TaxOfficeSection";
 import CreditReportReviewSection from "./components/credit-report/CreditReportReviewSection";
 import WhatsNewModal from "./components/changelog/WhatsNewModal";
 import BrokerIdWelcomeModal from "./components/BrokerIdWelcomeModal";
+import { isValidBrokerId } from "@/lib/broker-id";
 import SupportChatBubble from "./components/support/SupportChatBubble";
 import ScriptsSection from "./components/ScriptsSection";
 import CreditRepairRoundsSection from "./components/CreditRepairRoundsSection";
@@ -124,10 +125,10 @@ export default function BrokerOnboardingClient() {
   const isMasterAdmin = isMasterAdminEmail(userEmail);
   const brokerName = profile?.displayName || user?.displayName || user?.email?.split("@")[0] || "Broker E360";
   const userRole = isMasterAdmin ? "admin" : (profile?.role || "broker");
-  const showBrokerIdModal = userRole === "broker" && Boolean(profile?.brokerId) && !profile?.brokerIdSeenAt;
+  const showBrokerIdModal = userRole === "broker" && isValidBrokerId(profile?.brokerId) && !profile?.brokerIdSeenAt;
   // Broker al que todavía se le está asignando el ID: "Novedades" espera, para
   // que no aparezca y se reemplace a media lectura cuando llegue el ID.
-  const waitingForBrokerId = userRole === "broker" && Boolean(profile) && !profile?.brokerId;
+  const waitingForBrokerId = userRole === "broker" && Boolean(profile) && !isValidBrokerId(profile?.brokerId);
   const isAdmin = userRole === "admin";
   const isStaff = userRole !== "broker" && Boolean(userRole);
   const canAccessAdmin = isAdmin || isStaff;

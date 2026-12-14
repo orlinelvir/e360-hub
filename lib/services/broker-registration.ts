@@ -1,8 +1,6 @@
 import { adminDb, adminAuth } from "@/lib/firebase-admin";
 import { DEFAULT_BROKER_TIER } from "@/lib/constants/broker";
-
-const BROKER_ID_PREFIX = "E360-";
-const BROKER_ID_PAD = 6;
+import { BROKER_ID_PAD, BROKER_ID_PREFIX, isValidBrokerId } from "@/lib/broker-id";
 
 export interface CompleteRegistrationResult {
   brokerId: string;
@@ -50,7 +48,8 @@ export async function completeBrokerRegistration(uid: string): Promise<CompleteR
       };
     }
 
-    if (existing?.brokerId) {
+    // Un ID de relleno viejo (ej. "BRK-360-001") NO cuenta: se reemplaza por uno real.
+    if (isValidBrokerId(existing?.brokerId)) {
       return {
         brokerId: existing.brokerId as string,
         isNewAssignment: false,
