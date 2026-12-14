@@ -10,9 +10,11 @@ import {
   Download,
   Award,
   ScrollText,
-  ChevronRight
+  ChevronRight,
+  Palette
 } from "lucide-react";
 import { useState } from "react";
+import MarketingMaterialsCard from "./MarketingMaterialsCard";
 import { GUIDES } from "@/lib/ai/guides";
 import { ONBOARDING_RECAP_VIDEOS } from "@/lib/ai/videos";
 import CrmQuizSection from "./quiz/CrmQuizSection";
@@ -79,6 +81,16 @@ export default function ResourcesSection({ onNavigateToGuiones }: ResourcesSecti
         </div>
       </div>
 
+      {/* Material que el equipo de mercadeo le entregó a ESTE broker (por broker,
+          no un catálogo general) — queda aquí para siempre. */}
+      <ResourceCard
+        icon={<Palette size={22} />}
+        title="Mi Material de Mercadeo"
+        description="Lo que el equipo de mercadeo te entregó en tu sesión. Descárgalo cuando lo necesites."
+      >
+        <MarketingMaterialsCard />
+      </ResourceCard>
+
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Generador de Guiones — reemplaza las antiguas tarjetas estáticas de
             "Plantillas de Redes Sociales" y "Scripts de Venta" (contenido fijo,
@@ -133,7 +145,7 @@ export default function ResourcesSection({ onNavigateToGuiones }: ResourcesSecti
               <li>Lunes y Martes 7:00 PM</li>
               <li>Miércoles 12:00 PM</li>
               <li>Jueves 5:00 PM <em>(sujeto a cambios)</em></li>
-              <li>Domingos 9:00 PM</li>
+              <li>Domingos 9:00 AM – 10:00 AM <em>(puede variar; se avisa el sábado en la noche en Avisos de la comunidad)</em></li>
             </ul>
           </div>
           <button

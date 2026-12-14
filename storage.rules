@@ -17,6 +17,28 @@ service firebase.storage {
       allow read, update, delete: if false;
     }
 
+    // Material de mercadeo que el staff entrega a un broker: misma idea que
+    // arriba — el navegador sube DIRECTO (videos/paquetes pasan de 4.5MB) y solo
+    // se puede CREAR bajo la carpeta del propio usuario; nunca leer ni borrar
+    // desde el cliente. El servidor (/api/admin/marketing-materials) exige
+    // permiso de staff para REGISTRAR el archivo, revalida tamaño/tipo leyendo
+    // los metadatos de Storage y exige que la ruta sea del usuario que registra;
+    // el broker lo descarga por URL firmada de /api/broker/marketing-materials.
+    // (Lista de tipos y tope: lib/marketing-materials.ts — mantener iguales.)
+    match /marketing-materials/{uid}/{brokerId}/{fileName} {
+      allow create: if request.auth != null
+                    && request.auth.uid == uid
+                    && request.resource.size <= 50 * 1024 * 1024
+                    && request.resource.contentType in [
+                      'application/pdf', 'image/jpeg', 'image/png', 'image/webp',
+                      'application/zip', 'application/x-zip-compressed', 'video/mp4',
+                      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                      'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+                    ]
+                    && fileName.size() < 200;
+      allow read, update, delete: if false;
+    }
+
     // Todo lo demás (comprobantes de pago, etc.) pasa por el backend (Admin
     // SDK) para validar auth, tipo y tamaño. Sin acceso directo del cliente.
     match /{allPaths=**} {

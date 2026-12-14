@@ -666,6 +666,33 @@ export const CHANGELOG: ChangelogEntry[] = [
     title: "Redactor de Correos: envío individual a cada broker, con su propio saludo",
     description: "Cuando eliges a varios destinatarios en Para, el Redactor ahora los envía por separado: cada broker recibe su propio correo con \"Hola {su nombre}\" y nadie ve los correos de los demás. Puedes editar el nombre de cada uno antes de enviar, enviarlo ya o programarlo, y llegar hasta 25 destinatarios por envío. Al terminar ves quién recibió el correo y quién falló, y \"Reintentar fallidos\" no duplica los ya enviados. En la Bandeja de salida estos correos llevan la marca \"Envío individual\". Si prefieres un solo correo compartido, apaga el interruptor.",
     tabHint: "Centro de Rondas"
+  },
+  {
+    id: 71,
+    date: "2026-12-13",
+    audience: "broker",
+    icon: "Megaphone",
+    title: "Tu material de mercadeo, siempre a la mano",
+    description: "El paquete de mercadeo y todo lo que el equipo te entregue en tu sesión (logo, manual de marca, material para redes y tu página web) ahora queda guardado en el Hub. Lo puedes descargar o abrir cuando quieras, y te avisamos en la campanita cada vez que agreguemos algo nuevo. Ya no tienes que buscarlo en el chat ni en tu correo.",
+    tabHint: "Recursos → Mi Material de Mercadeo"
+  },
+  {
+    id: 72,
+    date: "2026-12-13",
+    audience: "staff",
+    icon: "ImageIcon",
+    title: "Publica el material de mercadeo de cada broker",
+    description: "Nueva pestaña para entregar el material de mercadeo en la misma sesión: eliges al broker, subes el archivo (PDF, imágenes, ZIP, video o documento) o pegas un enlace de Drive o Canva, y el broker lo ve de inmediato en su sección de Recursos. Puedes avisarle por la campanita y quitar lo que ya no aplique.",
+    tabHint: "Panel de Admin → Material de Mercadeo"
+  },
+  {
+    id: 73,
+    date: "2026-12-13",
+    audience: "broker",
+    icon: "CalendarClock",
+    title: "Horario de la clase del domingo corregido",
+    description: "La clase en vivo del domingo es por la mañana, de 9:00 AM a 10:00 AM (hora del Este), no por la noche como decía antes. El horario puede variar entre esas dos horas y se avisa desde el sábado en la noche en Avisos de la comunidad del grupo de WhatsApp.",
+    tabHint: "Recursos → Capacitación E360"
   }
 ];
 

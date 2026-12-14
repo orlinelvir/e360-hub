@@ -57,6 +57,14 @@ service cloud.firestore {
         allow read, write: if false;
       }
 
+      // Material de mercadeo entregado por el staff: lo escribe el staff y lo
+      // lee el broker, ambos vía rutas API (Admin SDK) — así las URLs de los
+      // archivos se firman en el servidor y el broker nunca puede editar ni
+      // borrar lo que le entregaron.
+      match /marketingMaterials/{materialId} {
+        allow read, write: if false;
+      }
+
       // Contadores de rate-limit (ej. Chat IA) — solo el backend los lee/escribe.
       match /rateLimits/{key} {
         allow read, write: if false;
