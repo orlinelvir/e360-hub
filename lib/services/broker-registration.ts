@@ -38,6 +38,18 @@ export async function completeBrokerRegistration(uid: string): Promise<CompleteR
     const brokerSnap = await tx.get(brokerRef);
     const existing = brokerSnap.exists ? brokerSnap.data() : null;
 
+    // El personal (admin, soporte, onboarding...) no es un broker: no consume un
+    // número de la secuencia, no crea tarjeta digital ni se sincroniza a GHL como
+    // broker. Si ya tuviera un ID de antes, se devuelve tal cual.
+    if (existing?.role && existing.role !== "broker") {
+      return {
+        brokerId: (existing.brokerId as string) || "",
+        isNewAssignment: false,
+        displayName: existing.displayName || existing.name || "",
+        email: existing.email || ""
+      };
+    }
+
     if (existing?.brokerId) {
       return {
         brokerId: existing.brokerId as string,
@@ -66,7 +78,9 @@ export async function completeBrokerRegistration(uid: string): Promise<CompleteR
         uid,
         email,
         displayName,
-        role: "broker",
+        // Respeta el rol que ya tenga (staff con cuenta vieja y sin código): antes
+        // esto lo reescribía a "broker" y le quitaba el acceso de empleado.
+        role: existing?.role || "broker",
         tier,
         brokerId,
         brokerSequence: nextValue,

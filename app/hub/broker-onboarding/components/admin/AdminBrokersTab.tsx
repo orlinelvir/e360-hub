@@ -83,6 +83,49 @@ export default function AdminBrokersTab({ brokers, loading, onRefresh }: AdminBr
   const [messageSent, setMessageSent] = useState(false);
   const [actionError, setActionError] = useState("");
 
+  // Brokers con cuenta anterior al sistema de códigos que todavía no tienen ID.
+  // Se les asigna solo cuando entran al Hub; este botón se los da a todos de una vez.
+  const missingIds = useMemo(
+    () => brokers.filter((b) => (b.role || "broker") === "broker" && !b.brokerId).length,
+    [brokers]
+  );
+  const [isAssigningIds, setIsAssigningIds] = useState(false);
+  const [assignNotice, setAssignNotice] = useState("");
+
+  const handleAssignIds = async () => {
+    if (!user) return;
+    setIsAssigningIds(true);
+    setActionError("");
+    setAssignNotice("");
+    try {
+      let total = 0;
+      let remaining = missingIds;
+      // Repite por tandas hasta terminar (o hasta que una tanda no avance).
+      for (let i = 0; i < 30 && remaining > 0; i++) {
+        const token = await user.getIdToken();
+        const res = await fetch("/api/admin/brokers/assign-ids", { method: "POST", headers: { Authorization: `Bearer ${token}` } });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "No se pudieron asignar los códigos");
+        total += data.assigned;
+        if (data.assigned === 0) {
+          remaining = data.remaining;
+          break;
+        }
+        remaining = data.remaining;
+      }
+      setAssignNotice(
+        remaining > 0
+          ? `Se asignaron ${total} códigos; quedan ${remaining} que no se pudieron asignar (revisa los registros del servidor).`
+          : `Listo: se asignaron ${total} códigos.`
+      );
+      onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "No se pudieron asignar los códigos");
+    } finally {
+      setIsAssigningIds(false);
+    }
+  };
+
   const [detailTarget, setDetailTarget] = useState<BrokerItem | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [authStatus, setAuthStatus] = useState<BrokerAuthStatus | null>(null);
@@ -349,6 +392,26 @@ export default function AdminBrokersTab({ brokers, loading, onRefresh }: AdminBr
           Total: <span className="text-cyan-400 font-bold">{filtered.length}</span> brokers
         </p>
       </div>
+
+      {(missingIds > 0 || assignNotice) && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 bg-amber-500/10 border border-amber-500/30 rounded-xl">
+          <p className="text-xs text-amber-200 leading-relaxed">
+            {assignNotice ||
+              `${missingIds} broker${missingIds === 1 ? "" : "es"} con cuenta anterior todavía no ${missingIds === 1 ? "tiene" : "tienen"} ID de Broker. Se les asigna solo cuando entran al Hub, o puedes dárselo ahora.`}
+          </p>
+          {missingIds > 0 && (
+            <button
+              type="button"
+              onClick={handleAssignIds}
+              disabled={isAssigningIds}
+              className="flex items-center gap-2 px-4 py-2 bg-amber-500 hover:bg-amber-400 text-black font-black text-[11px] rounded-lg disabled:opacity-50 cursor-pointer shrink-0"
+            >
+              {isAssigningIds && <Loader2 size={13} className="animate-spin" />}
+              {isAssigningIds ? "Asignando..." : "Asignar códigos faltantes"}
+            </button>
+          )}
+        </div>
+      )}
 
       {actionError && (
         <div className="p-3 bg-red-500/10 border border-red-500/30 rounded-lg text-xs text-red-400">{actionError}</div>

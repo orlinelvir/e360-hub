@@ -711,6 +711,24 @@ export const CHANGELOG: ChangelogEntry[] = [
     title: "Calendario de Clases: carga el documento de cada mes",
     description: "Nueva pestaña para publicar el calendario mensual de clases en vivo. Pegas el texto del documento de JP y el Hub lee cada clase (fecha, hora, tema, semana y los días sin clase), te la muestra para revisar y la publica. También puedes editar, agregar o quitar una clase suelta. Los brokers la ven en Recursos y el público en la página de Live Training.",
     tabHint: "Panel de Admin → Calendario de Clases"
+  },
+  {
+    id: 76,
+    date: "2026-12-13",
+    audience: "broker",
+    icon: "IdCard",
+    title: "Tu ID de Broker E360",
+    description: "Ahora al entrar te mostramos tu ID de Broker E360, tu identificación única. Úsalo cuando hables con soporte o con tu equipo para que te identifiquemos más rápido. Lo puedes copiar con un toque y siempre lo encuentras en tu perfil.",
+    tabHint: "Mi Perfil"
+  },
+  {
+    id: 77,
+    date: "2026-12-13",
+    audience: "staff",
+    icon: "IdCard",
+    title: "Asigna el ID de Broker a todos de una vez",
+    description: "En el Roster de Brokers aparece un aviso con cuántos brokers con cuenta anterior todavía no tienen ID, y un botón para asignárselo a todos. Se les da del más antiguo al más nuevo. Los nuevos brokers lo reciben al crear su cuenta.",
+    tabHint: "Panel de Admin → Roster de Brokers"
   }
 ];
 

@@ -303,9 +303,16 @@ export default function MiPerfilSection({ brokerName }: MiPerfilSectionProps) {
                   <Award size={12} />
                   <span>{profile.tier}</span>
                 </span>
-                <span className="text-xs font-mono text-gray-500">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (profile.brokerId) navigator.clipboard.writeText(profile.brokerId).catch(() => {});
+                  }}
+                  title="Copiar ID"
+                  className="text-xs font-mono text-gray-400 hover:text-cyan-300 transition-colors cursor-pointer"
+                >
                   ID: {profile.brokerId || "Asignando..."}
-                </span>
+                </button>
               </div>
               <h2 className="text-2xl md:text-3xl font-extrabold text-white mt-1">
                 {displayName}

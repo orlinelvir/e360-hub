@@ -27,6 +27,8 @@ interface BrokerUserProfile {
   nmlsId?: string;
   createdAt?: string;
   brokerId?: string;
+  // Cuándo el broker vio el popup "Tu ID de Broker E360" (una sola vez).
+  brokerIdSeenAt?: string;
   taxOfficeAccess?: boolean;
 }
 
@@ -34,14 +36,19 @@ interface BrokerUserProfile {
 // brokerId, dispara el correo de bienvenida y el sync a GHL central la
 // primera vez, de forma idempotente (ver app/api/broker/register-complete).
 // Nunca debe bloquear ni tumbar el login/registro si falla.
-async function completeRegistration(idToken: string): Promise<void> {
+// Devuelve el brokerId asignado (o null si falló) para que quien llama pueda
+// actualizar el perfil en pantalla sin esperar a recargar la página.
+async function completeRegistration(idToken: string): Promise<string | null> {
   try {
-    await fetch("/api/broker/register-complete", {
+    const res = await fetch("/api/broker/register-complete", {
       method: "POST",
       headers: { Authorization: `Bearer ${idToken}` }
     });
+    const data = await res.json().catch(() => null);
+    return res.ok && typeof data?.brokerId === "string" && data.brokerId ? data.brokerId : null;
   } catch (err) {
     console.warn("No se pudo completar el registro del broker (brokerId/correo/GHL):", err);
+    return null;
   }
 }
 
@@ -54,6 +61,7 @@ interface AuthContextType {
   loginWithGoogle: () => Promise<void>;
   resetPassword: (email: string) => Promise<void>;
   logout: () => Promise<void>;
+  markBrokerIdSeen: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType>({
@@ -65,6 +73,7 @@ const AuthContext = createContext<AuthContextType>({
   loginWithGoogle: async () => {},
   resetPassword: async () => {},
   logout: async () => {},
+  markBrokerIdSeen: async () => {},
 });
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -93,7 +102,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             // vez anterior, cualquier carga de perfil sin brokerId lo vuelve
             // a intentar — barato e idempotente.
             if (!existingProfile.brokerId) {
-              completeRegistration(token);
+              completeRegistration(token).then((id) => {
+                if (id) setProfile((prev) => (prev ? { ...prev, brokerId: id } : prev));
+              });
             }
           } else {
             const newProfile: BrokerUserProfile = {
@@ -107,7 +118,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             };
             await setDoc(userDocRef, newProfile, { merge: true });
             setProfile(newProfile);
-            completeRegistration(token);
+            completeRegistration(token).then((id) => {
+              if (id) setProfile((prev) => (prev ? { ...prev, brokerId: id } : prev));
+            });
           }
         } catch (e) {
           console.error("Error al cargar perfil de Firestore:", e);
@@ -145,7 +158,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // Await a propósito (a diferencia de los otros 2 call sites): este es el
     // momento de más valor para tener el brokerId/correo/GHL listos antes de
     // que el broker siga navegando.
-    await completeRegistration(token);
+    const assignedId = await completeRegistration(token);
+    if (assignedId) setProfile((prev) => (prev ? { ...prev, brokerId: assignedId } : prev));
 
     if (referredBySlug) {
       try {
@@ -174,8 +188,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await signOut(auth);
   };
 
+  // El broker ya vio su ID: no se le vuelve a mostrar el popup. brokerIdSeenAt no
+  // está en protectedBrokerFields (firestore.rules), así que el dueño puede escribirlo.
+  const markBrokerIdSeen = async () => {
+    if (!user) return;
+    const seenAt = new Date().toISOString();
+    setProfile((prev) => (prev ? { ...prev, brokerIdSeenAt: seenAt } : prev));
+    try {
+      await setDoc(doc(db, "brokers", user.uid), { brokerIdSeenAt: seenAt }, { merge: true });
+    } catch (err) {
+      console.warn("No se pudo guardar que el broker vio su ID:", err);
+    }
+  };
+
   return (
-    <AuthContext.Provider value={{ user, profile, loading, loginWithEmail, registerWithEmail, loginWithGoogle, resetPassword, logout }}>
+    <AuthContext.Provider value={{ user, profile, loading, loginWithEmail, registerWithEmail, loginWithGoogle, resetPassword, logout, markBrokerIdSeen }}>
       {children}
     </AuthContext.Provider>
   );
