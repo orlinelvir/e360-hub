@@ -5,7 +5,7 @@ import { Calendar, Clock, Video, Users, ArrowRight, PlayCircle } from "lucide-re
 
 export default function LiveTrainingClient() {
   const schedule = [
-    { day: "Domingo", time: "9:00 – 10:00 AM EST (puede variar)", topic: "Estrategias de Fondeo y Cierre" },
+    { day: "Domingo", time: "9:00 – 10:00 AM EST (puede variar)", topic: "Preguntas y dudas de la comunidad" },
     { day: "Lunes", time: "07:00 PM EST", topic: "Sistemas de CRM y Automatización" },
     { day: "Martes", time: "07:00 PM EST", topic: "Reparación de Crédito Avanzada" },
     { day: "Miércoles", time: "12:00 PM EST", topic: "Estructura Corporativa y Ventas" },
