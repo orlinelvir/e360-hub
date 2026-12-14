@@ -84,7 +84,7 @@ const STEPS: Step[] = [
   {
     number: 7,
     title: "Horario de Clases en Vivo (Zoom)",
-    description: "Todos los horarios en hora del Este (EST). Lunes y Martes 7:00 PM, Miércoles 12:00 PM, Jueves 5:00 PM (sujeto a cambios), Domingos 9:00 PM.",
+    description: "Todos los horarios en hora del Este (EST). Lunes y Martes 7:00 PM, Miércoles 12:00 PM, Jueves 12:00 PM (Impuestos), Domingos 9:00 AM – 10:00 AM (puede variar).",
     color: "#F59E0B"
   },
   {

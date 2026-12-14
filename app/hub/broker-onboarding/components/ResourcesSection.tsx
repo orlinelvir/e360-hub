@@ -144,7 +144,7 @@ export default function ResourcesSection({ onNavigateToGuiones }: ResourcesSecti
             <ul className="space-y-1 list-disc list-inside">
               <li>Lunes y Martes 7:00 PM</li>
               <li>Miércoles 12:00 PM</li>
-              <li>Jueves 5:00 PM <em>(sujeto a cambios)</em></li>
+              <li>Jueves 12:00 PM · Impuestos</li>
               <li>Domingos 9:00 AM – 10:00 AM <em>(puede variar; se avisa el sábado en la noche en Avisos de la comunidad)</em></li>
             </ul>
           </div>
