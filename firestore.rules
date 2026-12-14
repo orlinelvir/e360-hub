@@ -295,6 +295,13 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Calendario de clases en vivo (Zoom): el staff lo edita y todos lo leen,
+    // pero ambos pasan por rutas API (Admin SDK) — la lectura pública sale de
+    // /api/class-schedule, que solo expone fecha/hora/tema.
+    match /classSessions/{sessionId} {
+      allow read, write: if false;
+    }
+
     // Redactor de Correos del Centro de Rondas — correos enviados/programados/
     // borradores. Solo Admin SDK (/api/credit-repair/emails); ni un admin
     // logueado lee/escribe esto directo desde el navegador.

@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import MarketingMaterialsCard from "./MarketingMaterialsCard";
+import LiveClassesCard from "./LiveClassesCard";
 import { GUIDES } from "@/lib/ai/guides";
 import { ONBOARDING_RECAP_VIDEOS } from "@/lib/ai/videos";
 import CrmQuizSection from "./quiz/CrmQuizSection";
@@ -139,15 +140,7 @@ export default function ResourcesSection({ onNavigateToGuiones }: ResourcesSecti
             </div>
             <ExternalLink size={16} className="text-gray-500 group-hover:text-cyan-400" />
           </a>
-          <div className="text-xs text-gray-400 leading-relaxed">
-            <p className="mb-2"><strong className="text-gray-300">Horarios de clases en vivo (EST):</strong></p>
-            <ul className="space-y-1 list-disc list-inside">
-              <li>Lunes y Martes 7:00 PM</li>
-              <li>Miércoles 12:00 PM</li>
-              <li>Jueves 12:00 PM · Impuestos</li>
-              <li>Domingos 9:00 AM – 10:00 AM <em>(puede variar; se avisa el sábado en la noche en Avisos de la comunidad)</em></li>
-            </ul>
-          </div>
+          <LiveClassesCard />
           <button
             type="button"
             onClick={() => setShowQuiz(true)}

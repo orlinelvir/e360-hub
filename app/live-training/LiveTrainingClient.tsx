@@ -2,14 +2,21 @@
 
 import { motion } from "framer-motion";
 import { Calendar, Clock, Video, Users, ArrowRight, PlayCircle } from "lucide-react";
+import { buildUpcomingClasses, dayName, shortDate, todayET } from "@/lib/class-schedule";
+import { useUpcomingClasses } from "@/lib/use-upcoming-classes";
 
 export default function LiveTrainingClient() {
-  const schedule = [
-    { day: "Domingo", time: "9:00 – 10:00 AM EST (puede variar)", topic: "Preguntas y dudas de la comunidad" },
-    { day: "Lunes", time: "07:00 PM EST", topic: "Sistemas de CRM y Automatización" },
-    { day: "Martes", time: "07:00 PM EST", topic: "Reparación de Crédito Avanzada" },
-    { day: "Miércoles", time: "12:00 PM EST", topic: "Estructura Corporativa y Ventas" },
-  ];
+  // Los días sin calendario cargado usan el horario semanal fijo (los temas
+  // cambian cada mes y salen del calendario que carga el staff).
+  const { sessions } = useUpcomingClasses(8);
+  const today = todayET();
+  const schedule = buildUpcomingClasses(sessions, today, 8).map((s) => ({
+    key: s.id,
+    day: s.date === today ? "Hoy" : `${dayName(s.date)} ${shortDate(s.date)}`,
+    time: s.status === "no_class" ? "Sin clase" : `${s.timeLabel} ET`,
+    topic: s.title,
+    noClass: s.status === "no_class",
+  }));
 
   return (
     <main className="min-h-screen bg-[#05101F] text-white flex flex-col relative overflow-hidden">
@@ -40,7 +47,7 @@ export default function LiveTrainingClient() {
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
           {schedule.map((item, i) => (
             <motion.div 
-              key={i} 
+              key={item.key} 
               initial={{ opacity: 0, y: 20 }} 
               whileInView={{ opacity: 1, y: 0 }} 
               transition={{ delay: i * 0.1 }}
@@ -49,7 +56,7 @@ export default function LiveTrainingClient() {
             >
               <div className="text-cyan-400 mb-4 flex justify-between items-start">
                 <Calendar size={24} />
-                <span className="text-[10px] font-mono text-gray-500 uppercase tracking-tighter">Sesión Semanal</span>
+                <span className="text-[10px] font-mono text-gray-500 uppercase tracking-tighter">{item.noClass ? "Sin clase" : "Clase en vivo"}</span>
               </div>
               <h3 className="text-xl font-bold text-white mb-1">{item.day}</h3>
               <div className="flex items-center gap-2 text-cyan-400/80 text-sm font-semibold mb-4">

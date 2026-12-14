@@ -17,6 +17,24 @@ service firebase.storage {
       allow read, update, delete: if false;
     }
 
+    // Quién puede subir material de mercadeo: los mismos correos "master" de
+    // lib/roles.ts (MASTER_ADMIN_EMAILS) o un usuario con rol admin/onboarding_member
+    // en su documento de brokers. Si se agrega un correo master, agregarlo aquí
+    // también. Usa firestore.get (el deploy pide autorizar el acceso cruzado la
+    // primera vez); si el documento no existe, la regla niega.
+    function isMarketingStaff() {
+      return request.auth.token.email.lower() in [
+               'fernando.elvire360@gmail.com',
+               'admin@emprende360.biz',
+               'soporte@emprende360.info',
+               'jp@startpoint.biz',
+               'elianmena200731@gmail.com',
+               'marioelmormon@gmail.com',
+               'samchav.art@gmail.com'
+             ]
+          || firestore.get(/databases/(default)/documents/brokers/$(request.auth.uid)).data.role in ['admin', 'onboarding_member'];
+    }
+
     // Material de mercadeo que el staff entrega a un broker: misma idea que
     // arriba — el navegador sube DIRECTO (videos/paquetes pasan de 4.5MB) y solo
     // se puede CREAR bajo la carpeta del propio usuario; nunca leer ni borrar
@@ -28,6 +46,7 @@ service firebase.storage {
     match /marketing-materials/{uid}/{brokerId}/{fileName} {
       allow create: if request.auth != null
                     && request.auth.uid == uid
+                    && isMarketingStaff()
                     && request.resource.size <= 50 * 1024 * 1024
                     && request.resource.contentType in [
                       'application/pdf', 'image/jpeg', 'image/png', 'image/webp',

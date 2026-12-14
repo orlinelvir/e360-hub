@@ -26,6 +26,8 @@ interface BrokerOption {
 export default function AdminMarketingTab() {
   const { user } = useAuth();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  // Broker actualmente elegido: una respuesta que llega tarde de OTRO broker se descarta.
+  const selectedRef = useRef<string | null>(null);
 
   const [brokers, setBrokers] = useState<BrokerOption[]>([]);
   const [loadingBrokers, setLoadingBrokers] = useState(true);
@@ -59,11 +61,13 @@ export default function AdminMarketingTab() {
     setLoadingItems(true);
     try {
       const data = await authFetch(`/api/admin/marketing-materials?brokerId=${encodeURIComponent(brokerId)}`);
-      setItems(data.materials || []);
+      if (selectedRef.current === brokerId) setItems(data.materials || []);
     } catch (err) {
-      setMessage({ type: "error", text: err instanceof Error ? err.message : "No se pudo cargar el material" });
+      if (selectedRef.current === brokerId) {
+        setMessage({ type: "error", text: err instanceof Error ? err.message : "No se pudo cargar el material" });
+      }
     } finally {
-      setLoadingItems(false);
+      if (selectedRef.current === brokerId) setLoadingItems(false);
     }
   };
 
@@ -89,6 +93,7 @@ export default function AdminMarketingTab() {
   }, [brokers, search]);
 
   const pickBroker = (b: BrokerOption) => {
+    selectedRef.current = b.uid;
     setSelected(b);
     setItems([]);
     setMessage(null);
@@ -108,6 +113,7 @@ export default function AdminMarketingTab() {
     e.preventDefault();
     if (!selected || !user) return;
     setMessage(null);
+    setProgress(0);
 
     if (!title.trim()) return setMessage({ type: "error", text: "Ponle un título al material." });
     if (mode === "file") {
@@ -206,6 +212,7 @@ export default function AdminMarketingTab() {
                   key={b.uid}
                   type="button"
                   onClick={() => pickBroker(b)}
+                  disabled={saving}
                   className={`w-full text-left p-3 rounded-xl border transition-colors cursor-pointer ${
                     selected?.uid === b.uid
                       ? "bg-cyan-500/10 border-cyan-500/50"

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { Building2, Users, AlertTriangle, BarChart3, RefreshCw, AlertCircle, CheckCircle2, FileSpreadsheet, ShieldCheck, Ticket, Tag, UserCheck, LayoutDashboard, FileText, Loader2, DollarSign, Palette } from "lucide-react";
+import { Building2, Users, AlertTriangle, BarChart3, RefreshCw, AlertCircle, CheckCircle2, FileSpreadsheet, ShieldCheck, Ticket, Tag, UserCheck, LayoutDashboard, FileText, Loader2, DollarSign, Palette, CalendarDays } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
 import AdminCasesTab, { CaseItem } from "./admin/AdminCasesTab";
 import AdminMetricsTab, { MetricsData } from "./admin/AdminMetricsTab";
@@ -15,9 +15,10 @@ import AdminStaffActivityTab, { StaffActivityItem, BacklogByCluster } from "./ad
 import AdminPayrollTab from "./admin/AdminPayrollTab";
 import AdminOverviewTab from "./admin/AdminOverviewTab";
 import AdminMarketingTab from "./admin/AdminMarketingTab";
+import AdminClassesTab from "./admin/AdminClassesTab";
 import { useHubHeaderOffset } from "../hooks/useHubHeaderOffset";
 
-type AdminTab = "overview" | "cases" | "metrics" | "brokers" | "roles" | "failed_sync" | "locations" | "tickets" | "services" | "staff_activity" | "payroll" | "marketing";
+type AdminTab = "overview" | "cases" | "metrics" | "brokers" | "roles" | "failed_sync" | "locations" | "tickets" | "services" | "staff_activity" | "payroll" | "marketing" | "classes";
 
 export default function AdminPanelSection() {
   const { user } = useAuth();
@@ -363,6 +364,7 @@ export default function AdminPanelSection() {
         ] : []),
         ...(isFullAdmin || isOnboardingMember ? [
           { id: "marketing", label: "Material de Mercadeo", icon: Palette, count: undefined, badgeColor: undefined },
+          { id: "classes", label: "Calendario de Clases", icon: CalendarDays, count: undefined, badgeColor: undefined },
         ] : []),
         ...(isFullAdmin ? [
           { id: "roles", label: "Equipo & Roles", icon: ShieldCheck, count: teamMembers.length || undefined, badgeColor: "bg-purple-500/20 text-purple-400 border-purple-500/30" },
@@ -554,6 +556,7 @@ export default function AdminPanelSection() {
           )}
           {activeTab === "payroll" && <AdminPayrollTab />}
           {activeTab === "marketing" && <AdminMarketingTab />}
+          {activeTab === "classes" && <AdminClassesTab />}
         </div>
       </div>
     </div>

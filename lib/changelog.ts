@@ -693,6 +693,24 @@ export const CHANGELOG: ChangelogEntry[] = [
     title: "Horario de la clase del domingo corregido",
     description: "La clase en vivo del domingo es por la mañana, de 9:00 AM a 10:00 AM (hora del Este), no por la noche como decía antes. El horario puede variar entre esas dos horas y se avisa desde el sábado en la noche en Avisos de la comunidad del grupo de WhatsApp.",
     tabHint: "Recursos → Capacitación E360"
+  },
+  {
+    id: 74,
+    date: "2026-12-13",
+    audience: "broker",
+    icon: "CalendarClock",
+    title: "Clases en vivo: ahora ves el tema de cada día",
+    description: "En Recursos ahora aparecen las próximas clases en vivo con su fecha, hora y el tema real de cada una (mercadeo, reparación de crédito, formación de compañías, financiamiento, bienes raíces e impuestos), y las que no habrá clase por feriado. La clase de impuestos del jueves es a las 12:00 PM, no a las 5:00 PM como se mostraba antes.",
+    tabHint: "Recursos → Capacitación E360"
+  },
+  {
+    id: 75,
+    date: "2026-12-13",
+    audience: "staff",
+    icon: "CalendarClock",
+    title: "Calendario de Clases: carga el documento de cada mes",
+    description: "Nueva pestaña para publicar el calendario mensual de clases en vivo. Pegas el texto del documento de JP y el Hub lee cada clase (fecha, hora, tema, semana y los días sin clase), te la muestra para revisar y la publica. También puedes editar, agregar o quitar una clase suelta. Los brokers la ven en Recursos y el público en la página de Live Training.",
+    tabHint: "Panel de Admin → Calendario de Clases"
   }
 ];
 
