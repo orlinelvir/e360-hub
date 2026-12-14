@@ -398,7 +398,7 @@ export async function POST(request: Request) {
       // Ojo: el correo de bienvenida/onboarding NO lo manda el Hub desde el
       // 2026-12-11; es únicamente el paso "Onboarding CRM Email" del
       // Workflow "payment completed (spanish)" de GHL (plantilla fuente en
-      // public/templates/welcome-email-template.html).
+      // public/templates/ghl-onboarding-elite-email.html).
       const email = String(data.contactEmail || "").trim().toLowerCase();
       const firstName = String(data.contactFirstName || "").trim();
       const lastName = String(data.contactLastName || "").trim();
