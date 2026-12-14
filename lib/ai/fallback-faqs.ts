@@ -34,7 +34,7 @@ export const FALLBACK_FAQS: FaqEntry[] = [
   },
   {
     question: "¿Cuáles son los horarios de clases en vivo por Zoom?",
-    answer: "Las clases y entrenamientos en vivo de E360 se imparten por Zoom en los siguientes horarios: Lunes 7:00 PM EST, Martes 7:00 PM EST, Miércoles 12:00 PM EST y Domingos 10:00 AM EST."
+    answer: "Las clases y entrenamientos en vivo de E360 se imparten por Zoom en los siguientes horarios: Lunes 7:00 PM EST, Martes 7:00 PM EST, Miércoles 12:00 PM EST, Jueves 5:00 PM EST (sujeto a cambios) y Domingos de 9:00 AM a 10:00 AM EST. El horario del domingo puede variar entre las 9:00 AM y las 10:00 AM; se avisa desde el sábado en la noche en Avisos de la comunidad del grupo de WhatsApp."
   },
   {
     question: "¿Cómo accedo a los cursos y academia de E360?",
