@@ -8,6 +8,7 @@ import { addCaseDocument } from "@/lib/services/case-service";
 import { notifyStaffOfNewCase } from "@/lib/services/notification-service";
 import { checkRateLimit } from "@/lib/services/rate-limit-service";
 import { servicesData } from "@/app/hub/broker-onboarding/data/services";
+import { resolveMimeType, validateFileType } from "@/lib/file-types";
 
 // Vercel limita el tamaño del body de las funciones serverless (~4.5MB en la
 // mayoría de los planes) — con applicationFile y workScopeFile pudiendo venir
@@ -19,7 +20,6 @@ import { servicesData } from "@/app/hub/broker-onboarding/data/services";
 // suficiente margen incluso con ambos archivos presentes a la vez.
 const MAX_APPLICATION_FILE_SIZE = 2 * 1024 * 1024;
 const WORK_SCOPE_SIGNED_URL_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
-const ALLOWED_WORK_SCOPE_TYPES = ["image/jpeg", "image/png", "image/webp", "application/pdf"];
 const RATE_LIMIT_MAX = 15;
 const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
 
@@ -72,8 +72,9 @@ export async function POST(request: Request) {
     }
 
     if (applicationFile) {
-      if (applicationFile.type !== "application/pdf") {
-        return NextResponse.json({ error: "El PDF de la solicitud debe ser un archivo PDF" }, { status: 400 });
+      const applicationTypeError = validateFileType(applicationFile, "pdf");
+      if (applicationTypeError) {
+        return NextResponse.json({ error: `PDF de la solicitud: ${applicationTypeError}` }, { status: 400 });
       }
       if (applicationFile.size > MAX_APPLICATION_FILE_SIZE) {
         return NextResponse.json({ error: "El PDF de la solicitud no debe superar 2MB" }, { status: 400 });
@@ -81,8 +82,9 @@ export async function POST(request: Request) {
     }
 
     if (workScopeFile) {
-      if (!ALLOWED_WORK_SCOPE_TYPES.includes(workScopeFile.type)) {
-        return NextResponse.json({ error: "El work scope debe ser una imagen (JPG/PNG/WEBP) o PDF" }, { status: 400 });
+      const workScopeTypeError = validateFileType(workScopeFile, "image_or_pdf");
+      if (workScopeTypeError) {
+        return NextResponse.json({ error: `Work scope: ${workScopeTypeError}` }, { status: 400 });
       }
       if (workScopeFile.size > MAX_APPLICATION_FILE_SIZE) {
         return NextResponse.json({ error: "El work scope no debe superar 2MB" }, { status: 400 });
@@ -194,11 +196,11 @@ export async function POST(request: Request) {
       try {
         const buffer = Buffer.from(await applicationFile.arrayBuffer());
         const storagePath = `case-documents/${user.uid}/${leadRef.id}/${Date.now()}-${applicationFile.name}`;
-        await adminStorage.bucket().file(storagePath).save(buffer, { contentType: applicationFile.type });
+        await adminStorage.bucket().file(storagePath).save(buffer, { contentType: "application/pdf" });
         await addCaseDocument(user.uid, leadRef.id, {
           fileName: applicationFile.name,
           storagePath,
-          contentType: applicationFile.type,
+          contentType: "application/pdf",
           size: applicationFile.size,
           uploadedByName: brokerName,
           uploadedById: user.uid
@@ -212,11 +214,11 @@ export async function POST(request: Request) {
       try {
         const buffer = Buffer.from(await workScopeFile.arrayBuffer());
         const storagePath = `case-documents/${user.uid}/${leadRef.id}/${Date.now()}-${workScopeFile.name}`;
-        await adminStorage.bucket().file(storagePath).save(buffer, { contentType: workScopeFile.type });
+        await adminStorage.bucket().file(storagePath).save(buffer, { contentType: resolveMimeType(workScopeFile) });
         await addCaseDocument(user.uid, leadRef.id, {
           fileName: workScopeFile.name,
           storagePath,
-          contentType: workScopeFile.type,
+          contentType: resolveMimeType(workScopeFile),
           size: workScopeFile.size,
           uploadedByName: brokerName,
           uploadedById: user.uid

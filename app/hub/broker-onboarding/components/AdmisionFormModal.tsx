@@ -1,10 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { X, UserPlus, Loader2, Upload, ExternalLink, AlertTriangle } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
 import { resolvePipelineCluster } from "@/lib/service-routing";
 import { servicesData } from "@/app/hub/broker-onboarding/data/services";
+import { validateFileType } from "@/lib/file-types";
 
 // Mismo límite que applicationFile/workScopeFile en app/api/services/submit/route.ts.
 const MAX_FILE_SIZE_BYTES = 2 * 1024 * 1024;
@@ -44,6 +45,13 @@ export default function AdmisionFormModal({
   const [workScopeFile, setWorkScopeFile] = useState<File | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState("");
+  // El formulario es largo y vive dentro de un contenedor con scroll: sin esto,
+  // un aviso de archivo inválido puede quedar fuera de pantalla y parece que el
+  // clic no hizo nada.
+  const errorRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (error) errorRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, [error]);
   const [warning, setWarning] = useState("");
   const [success, setSuccess] = useState(false);
 
@@ -314,6 +322,12 @@ export default function AdmisionFormModal({
                     className="hidden"
                     onChange={(e) => {
                       const file = e.target.files?.[0] || null;
+                      const typeError = file ? validateFileType(file, "pdf") : null;
+                      if (typeError) {
+                        setError(typeError);
+                        e.target.value = "";
+                        return;
+                      }
                       if (file && file.size > MAX_FILE_SIZE_BYTES) {
                         setError(`"${file.name}" pesa demasiado — usa un PDF de máximo 2MB.`);
                         e.target.value = "";
@@ -368,6 +382,12 @@ export default function AdmisionFormModal({
                       className="hidden"
                       onChange={(e) => {
                         const file = e.target.files?.[0] || null;
+                        const typeError = file ? validateFileType(file, "image_or_pdf") : null;
+                        if (typeError) {
+                          setError(typeError);
+                          e.target.value = "";
+                          return;
+                        }
                         if (file && file.size > MAX_FILE_SIZE_BYTES) {
                           setError(`"${file.name}" pesa demasiado — usa un archivo de máximo 2MB.`);
                           e.target.value = "";
@@ -389,7 +409,7 @@ export default function AdmisionFormModal({
           )}
 
           {error && (
-            <div className="p-4 bg-red-500/10 border border-red-500/30 rounded-lg">
+            <div ref={errorRef} className="p-4 bg-red-500/10 border border-red-500/30 rounded-lg">
               <p className="text-sm text-red-400">{error}</p>
             </div>
           )}

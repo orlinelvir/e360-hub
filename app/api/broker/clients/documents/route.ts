@@ -3,9 +3,9 @@ import { verifyAuthToken, adminDb, adminStorage } from "@/lib/firebase-admin";
 import { getCaseDocuments, addCaseDocument } from "@/lib/services/case-service";
 import { deriveCaseStatus, justGotVerified } from "@/lib/services/case-status";
 import { sendWelcomeApplicationEmail } from "@/lib/email/send";
+import { resolveMimeType, validateFileType } from "@/lib/file-types";
 
 const MAX_DOCUMENT_SIZE = 8 * 1024 * 1024;
-const ALLOWED_TYPES = ["image/jpeg", "image/png", "image/webp", "application/pdf"];
 const SIGNED_URL_EXPIRY_MS = 15 * 60 * 1000;
 
 /**
@@ -80,9 +80,11 @@ export async function POST(request: Request) {
     if (file.size > MAX_DOCUMENT_SIZE) {
       return NextResponse.json({ error: "El archivo no puede superar 8MB" }, { status: 400 });
     }
-    if (!ALLOWED_TYPES.includes(file.type)) {
-      return NextResponse.json({ error: "El archivo debe ser una imagen (JPG/PNG/WEBP) o PDF" }, { status: 400 });
+    const fileTypeError = validateFileType(file, "image_or_pdf");
+    if (fileTypeError) {
+      return NextResponse.json({ error: fileTypeError }, { status: 400 });
     }
+    const fileType = resolveMimeType(file);
 
     const clientRef = adminDb.collection("brokers").doc(user.uid).collection("clients").doc(clientId);
     const clientSnap = await clientRef.get();
@@ -96,12 +98,12 @@ export async function POST(request: Request) {
 
     const buffer = Buffer.from(await file.arrayBuffer());
     const storagePath = `case-documents/${user.uid}/${clientId}/${Date.now()}-${file.name}`;
-    await adminStorage.bucket().file(storagePath).save(buffer, { contentType: file.type });
+    await adminStorage.bucket().file(storagePath).save(buffer, { contentType: fileType });
 
     const documentId = await addCaseDocument(user.uid, clientId, {
       fileName: file.name,
       storagePath,
-      contentType: file.type,
+      contentType: fileType,
       size: file.size,
       uploadedByName,
       uploadedById: user.uid

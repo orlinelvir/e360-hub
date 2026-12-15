@@ -8,6 +8,7 @@ import { checkRateLimit } from "@/lib/services/rate-limit-service";
 import { notifyStaffOfNewCase } from "@/lib/services/notification-service";
 import { createCRCLead, CREDIT_REPAIR_PAYMENT_LINK } from "@/lib/credit-repair-cloud";
 import { addCaseDocument } from "@/lib/services/case-service";
+import { resolveMimeType, validateFileType } from "@/lib/file-types";
 
 // Vercel limita el tamaño del body de las funciones serverless (~4.5MB en la
 // mayoría de los planes). Con proof (requerido) + applicationFile (opcional)
@@ -17,7 +18,6 @@ import { addCaseDocument } from "@/lib/services/case-service";
 // clientes y veían "Unexpected token 'R'... is not valid JSON" (el 413
 // "Request Entity Too Large" de la plataforma es texto plano, no JSON).
 const MAX_PROOF_SIZE = 2 * 1024 * 1024;
-const ALLOWED_PROOF_TYPES = ["image/jpeg", "image/png", "image/webp", "application/pdf"];
 
 // Mismo límite que applicationFile en app/api/services/submit/route.ts — el PDF
 // firmado (con el logo del broker) es opcional acá, nunca bloquea la admisión.
@@ -85,13 +85,15 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "El comprobante de pago no puede superar 2MB" }, { status: 400 });
     }
 
-    if (!ALLOWED_PROOF_TYPES.includes(proof.type)) {
-      return NextResponse.json({ error: "El comprobante debe ser una imagen (JPG/PNG/WEBP) o PDF" }, { status: 400 });
+    const proofTypeError = validateFileType(proof, "image_or_pdf");
+    if (proofTypeError) {
+      return NextResponse.json({ error: `Comprobante de pago: ${proofTypeError}` }, { status: 400 });
     }
 
     if (applicationFile) {
-      if (applicationFile.type !== "application/pdf") {
-        return NextResponse.json({ error: "El documento firmado debe ser un PDF" }, { status: 400 });
+      const applicationTypeError = validateFileType(applicationFile, "pdf");
+      if (applicationTypeError) {
+        return NextResponse.json({ error: `Documento firmado: ${applicationTypeError}` }, { status: 400 });
       }
       if (applicationFile.size > MAX_APPLICATION_FILE_SIZE) {
         return NextResponse.json({ error: "El documento firmado no puede superar 2MB" }, { status: 400 });
@@ -144,10 +146,11 @@ export async function POST(request: Request) {
     // Subir comprobante de pago (todo pasa por el Admin SDK; el cliente no tiene
     // acceso directo a Storage, ver storage.rules).
     const proofBuffer = Buffer.from(await proof.arrayBuffer());
-    const proofExt = proof.type === "application/pdf" ? "pdf" : proof.type.split("/")[1] || "bin";
+    const proofType = resolveMimeType(proof);
+    const proofExt = proofType === "application/pdf" ? "pdf" : proofType.split("/")[1] || "bin";
     const proofPath = `credit-repair-proofs/${user.uid}/${leadRef.id}/round-1-${Date.now()}.${proofExt}`;
     const bucket = adminStorage.bucket();
-    await bucket.file(proofPath).save(proofBuffer, { contentType: proof.type });
+    await bucket.file(proofPath).save(proofBuffer, { contentType: proofType });
 
     // PDF firmado opcional (con el logo del broker) — mismo patrón de Storage
     // que applicationFile en services/submit/route.ts, pero tageado en
@@ -156,11 +159,11 @@ export async function POST(request: Request) {
     if (applicationFile) {
       const applicationBuffer = Buffer.from(await applicationFile.arrayBuffer());
       const applicationPath = `case-documents/${user.uid}/${leadRef.id}/${Date.now()}-${applicationFile.name}`;
-      await bucket.file(applicationPath).save(applicationBuffer, { contentType: applicationFile.type });
+      await bucket.file(applicationPath).save(applicationBuffer, { contentType: "application/pdf" });
       await addCaseDocument(user.uid, leadRef.id, {
         fileName: applicationFile.name,
         storagePath: applicationPath,
-        contentType: applicationFile.type,
+        contentType: "application/pdf",
         size: applicationFile.size,
         uploadedByName: brokerName,
         uploadedById: user.uid,

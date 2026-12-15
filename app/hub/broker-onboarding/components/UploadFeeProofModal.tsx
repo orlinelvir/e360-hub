@@ -4,6 +4,7 @@ import { useState } from "react";
 import { X, Upload, CheckCircle2, Loader2, CreditCard } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
 import { ClientLead } from "../types";
+import { validateFileType } from "@/lib/file-types";
 
 interface UploadFeeProofModalProps {
   client: ClientLead | null;
@@ -12,7 +13,6 @@ interface UploadFeeProofModalProps {
   onSuccess: () => void;
 }
 
-const ALLOWED_TYPES = ["image/jpeg", "image/png", "image/webp", "application/pdf"];
 const MAX_SIZE = 4 * 1024 * 1024;
 
 /**
@@ -44,8 +44,9 @@ export default function UploadFeeProofModal({ client, isOpen, onClose, onSuccess
       setFile(null);
       return;
     }
-    if (!ALLOWED_TYPES.includes(f.type)) {
-      setError("El comprobante debe ser una imagen (JPG/PNG/WEBP) o PDF");
+    const typeError = validateFileType(f, "image_or_pdf");
+    if (typeError) {
+      setError(typeError);
       return;
     }
     if (f.size > MAX_SIZE) {
@@ -125,7 +126,11 @@ export default function UploadFeeProofModal({ client, isOpen, onClose, onSuccess
                   type="file"
                   accept="image/jpeg,image/png,image/webp,application/pdf"
                   className="hidden"
-                  onChange={(e) => handleFileChange(e.target.files?.[0] || null)}
+                  onChange={(e) => {
+                    handleFileChange(e.target.files?.[0] || null);
+                    // Soltar el input para que elegir de nuevo el mismo archivo (ya corregido) dispare onChange.
+                    e.target.value = "";
+                  }}
                 />
               </label>
 

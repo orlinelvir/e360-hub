@@ -3,10 +3,10 @@ import { verifyAuthToken, adminDb, adminStorage } from "@/lib/firebase-admin";
 import { checkRateLimit } from "@/lib/services/rate-limit-service";
 import { generateGeminiJson, GEMINI_MODEL_CHAIN } from "@/lib/ai/gemini";
 import { findStaffUidsForCluster, notifyMany } from "@/lib/services/notification-service";
+import { resolveMimeType, validateFileType } from "@/lib/file-types";
 
 // Mismos límites que el comprobante de la Ronda 1 en credit-repair-intake/route.ts.
 const MAX_PROOF_SIZE = 4 * 1024 * 1024;
-const ALLOWED_PROOF_TYPES = ["image/jpeg", "image/png", "image/webp", "application/pdf"];
 const RATE_LIMIT_MAX = 10;
 const RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000;
 
@@ -116,8 +116,9 @@ export async function POST(request: Request) {
     if (file.size > MAX_PROOF_SIZE) {
       return NextResponse.json({ error: "El comprobante no puede superar 4MB" }, { status: 400 });
     }
-    if (!ALLOWED_PROOF_TYPES.includes(file.type)) {
-      return NextResponse.json({ error: "El comprobante debe ser una imagen (JPG/PNG/WEBP) o PDF" }, { status: 400 });
+    const fileTypeError = validateFileType(file, "image_or_pdf");
+    if (fileTypeError) {
+      return NextResponse.json({ error: `Comprobante de pago: ${fileTypeError}` }, { status: 400 });
     }
 
     const clientRef = adminDb.collection("brokers").doc(user.uid).collection("clients").doc(clientId);
@@ -138,11 +139,12 @@ export async function POST(request: Request) {
     }
 
     const buffer = Buffer.from(await file.arrayBuffer());
-    const ext = file.type === "application/pdf" ? "pdf" : file.type.split("/")[1] || "bin";
+    const fileType = resolveMimeType(file);
+    const ext = fileType === "application/pdf" ? "pdf" : fileType.split("/")[1] || "bin";
     const proofPath = `credit-repair-proofs/${user.uid}/${clientId}/round-${roundData.roundNumber}-${Date.now()}.${ext}`;
-    await adminStorage.bucket().file(proofPath).save(buffer, { contentType: file.type });
+    await adminStorage.bucket().file(proofPath).save(buffer, { contentType: fileType });
 
-    const aiVerification = await verifyFeeProof(file.type, buffer.toString("base64"), clientData.name || "Cliente");
+    const aiVerification = await verifyFeeProof(fileType, buffer.toString("base64"), clientData.name || "Cliente");
 
     await roundDoc.ref.update({
       proofPath,

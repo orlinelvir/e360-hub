@@ -1,9 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { X, UserPlus, Loader2, CreditCard, ExternalLink, Upload, CheckCircle2, ChevronRight, ChevronLeft, Lock, FileCheck } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
 import { CREDIT_REPAIR_PAYMENT_LINK } from "@/lib/credit-repair-cloud";
+import { validateFileType } from "@/lib/file-types";
 
 interface CreditRepairIntakeModalProps {
   isOpen: boolean;
@@ -49,6 +50,13 @@ export default function CreditRepairIntakeModal({ isOpen, onClose, onSuccess }: 
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState("");
+  // El formulario es largo y vive dentro de un contenedor con scroll: sin esto,
+  // un aviso de archivo inválido puede quedar fuera de pantalla y parece que el
+  // clic no hizo nada.
+  const errorRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (error) errorRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, [error]);
   const [warning, setWarning] = useState("");
   const [success, setSuccess] = useState(false);
 
@@ -152,7 +160,15 @@ export default function CreditRepairIntakeModal({ isOpen, onClose, onSuccess }: 
         resetAndClose();
       }, data.warning ? 5000 : 2000);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Error desconocido");
+      const message = err instanceof Error ? err.message : "Error desconocido";
+      // El comprobante se elige en el paso 1: si el servidor lo rechaza hay que
+      // regresar ahí (y soltar el archivo malo), no dejar el error en el paso 2
+      // donde no hay nada que cambiar.
+      if (/^(el )?comprobante de pago/i.test(message)) {
+        setProofFile(null);
+        setStep(1);
+      }
+      setError(message);
     } finally {
       setIsSubmitting(false);
     }
@@ -218,6 +234,12 @@ export default function CreditRepairIntakeModal({ isOpen, onClose, onSuccess }: 
                   className="hidden"
                   onChange={(e) => {
                     const file = e.target.files?.[0] || null;
+                    const typeError = file ? validateFileType(file, "image_or_pdf") : null;
+                    if (typeError) {
+                      setError(typeError);
+                      e.target.value = "";
+                      return;
+                    }
                     if (file && file.size > MAX_FILE_SIZE_BYTES) {
                       setError(`"${file.name}" pesa demasiado — usa un archivo de máximo 2MB.`);
                       e.target.value = "";
@@ -230,6 +252,12 @@ export default function CreditRepairIntakeModal({ isOpen, onClose, onSuccess }: 
               </label>
             </div>
 
+            {error && (
+              <div ref={errorRef} className="p-4 bg-red-500/10 border border-red-500/30 rounded-lg">
+                <p className="text-sm text-red-400">{error}</p>
+              </div>
+            )}
+
             <div className="flex gap-3 pt-2">
               <button
                 type="button"
@@ -241,7 +269,7 @@ export default function CreditRepairIntakeModal({ isOpen, onClose, onSuccess }: 
               <button
                 type="button"
                 disabled={!canAdvanceToStep2}
-                onClick={() => setStep(2)}
+                onClick={() => { setError(""); setStep(2); }}
                 className="flex-1 px-6 py-3 bg-cyan-500 hover:bg-cyan-600 text-white rounded-lg font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2"
               >
                 <span>Continuar al Formulario</span>
@@ -323,6 +351,12 @@ export default function CreditRepairIntakeModal({ isOpen, onClose, onSuccess }: 
                   className="hidden"
                   onChange={(e) => {
                     const file = e.target.files?.[0] || null;
+                    const typeError = file ? validateFileType(file, "pdf") : null;
+                    if (typeError) {
+                      setError(typeError);
+                      e.target.value = "";
+                      return;
+                    }
                     if (file && file.size > MAX_FILE_SIZE_BYTES) {
                       setError(`"${file.name}" pesa demasiado — usa un PDF de máximo 2MB.`);
                       e.target.value = "";
@@ -468,7 +502,7 @@ export default function CreditRepairIntakeModal({ isOpen, onClose, onSuccess }: 
             </div>
 
             {error && (
-              <div className="p-4 bg-red-500/10 border border-red-500/30 rounded-lg">
+              <div ref={errorRef} className="p-4 bg-red-500/10 border border-red-500/30 rounded-lg">
                 <p className="text-sm text-red-400">{error}</p>
               </div>
             )}
@@ -486,7 +520,7 @@ export default function CreditRepairIntakeModal({ isOpen, onClose, onSuccess }: 
             <div className="flex gap-3 pt-2">
               <button
                 type="button"
-                onClick={() => setStep(1)}
+                onClick={() => { setError(""); setStep(1); }}
                 disabled={isSubmitting}
                 className="px-4 py-3 bg-gray-800 hover:bg-gray-700 text-white rounded-lg font-medium transition-colors disabled:opacity-50 flex items-center gap-1.5"
               >

@@ -738,6 +738,15 @@ export const CHANGELOG: ChangelogEntry[] = [
     title: "Estado real de los correos del Centro de Rondas",
     description: "Los correos programados ya no se quedan en «Programado» después de enviarse: el estado se actualiza solo (enviado, entregado, rebotado) con los avisos de Resend. Si Resend no deja consultar el estado, la Bandeja de salida ahora muestra un aviso con el motivo en vez de quedarse callada.",
     tabHint: "Centro de Rondas → Bandeja de salida"
+  },
+  {
+    id: 79,
+    date: "2026-12-15",
+    audience: "broker",
+    icon: "FileCheck",
+    title: "Avisos claros al subir archivos",
+    description: "Al admitir un cliente, si subes un archivo que no sirve (por ejemplo una página web .html en vez de un PDF, o una foto en formato HEIC) ahora te lo decimos de inmediato, con el nombre del archivo y qué hacer, en vez de un error genérico al final. El comprobante del pago de $10 acepta captura de pantalla (PNG, JPG, WEBP) o PDF.",
+    tabHint: "Mis Clientes → Admitir Cliente"
   }
 ];
 
