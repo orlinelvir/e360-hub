@@ -48,12 +48,12 @@ export async function GET(request: Request) {
       draftsOnlyForUid: actor.role === "admin" ? undefined : actor.uid,
     });
 
-    await reconcileOutboundEmails(emails);
+    const sync = await reconcileOutboundEmails(emails);
 
     // Si la sincronización movió un correo fuera del estado filtrado, ya no corresponde a esta vista.
     const visible = statusParam === "all" ? emails : emails.filter((e) => e.status === statusParam);
     const withUrls = await Promise.all(visible.map(withSignedAttachmentUrls));
-    return NextResponse.json({ emails: withUrls });
+    return NextResponse.json({ emails: withUrls, sync: { error: sync.error } });
   } catch (error) {
     return emailRouteError(error, "Emails GET error");
   }

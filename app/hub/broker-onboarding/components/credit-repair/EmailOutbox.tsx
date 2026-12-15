@@ -202,6 +202,8 @@ export default function EmailOutbox({ refreshKey = 0, filterCase, onEditDraft, o
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
+  // Resend no dejó confirmar el estado real de los correos (se quedan en "Programado" aunque ya salieron).
+  const [syncError, setSyncError] = useState("");
   const [notice, setNotice] = useState("");
   const [tab, setTab] = useState<Bucket>("scheduled");
   const [search, setSearch] = useState("");
@@ -226,9 +228,10 @@ export default function EmailOutbox({ refreshKey = 0, filterCase, onEditDraft, o
     if (clientId) params.set("clientId", clientId);
     if (rosterClientId) params.set("rosterClientId", rosterClientId);
     try {
-      const data = await callEmailApi<{ emails?: OutboundEmailRecord[] }>(user, `/api/credit-repair/emails?${params.toString()}`);
+      const data = await callEmailApi<{ emails?: OutboundEmailRecord[]; sync?: { error?: string | null } }>(user, `/api/credit-repair/emails?${params.toString()}`);
       if (requestId !== requestRef.current) return; // llegó una respuesta más reciente
       setEmails(Array.isArray(data.emails) ? data.emails : []);
+      setSyncError(data.sync?.error || "");
       setNow(new Date());
       setError("");
     } catch (err) {
@@ -517,6 +520,15 @@ export default function EmailOutbox({ refreshKey = 0, filterCase, onEditDraft, o
           <button type="button" onClick={() => setNotice("")} aria-label="Cerrar aviso" className="text-emerald-300 hover:text-white">
             <X size={13} />
           </button>
+        </div>
+      )}
+      {syncError && (
+        <div role="status" className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl text-xs text-amber-200 leading-relaxed">
+          <p className="font-bold mb-0.5">No se pudo confirmar el estado real de los correos</p>
+          <p>
+            Los correos que ya salieron pueden seguir apareciendo como «Programado» o «Enviado» porque Resend no dejó consultarlos.
+            Motivo: <span className="font-mono">{syncError}</span>
+          </p>
         </div>
       )}
       {error && (

@@ -752,22 +752,71 @@ export function patchFromResendEvent(rec: OutboundEmailRecord, lastEvent: string
   }
 }
 
-/** Consulta a Resend y aplica/guarda el estado real de un correo. Devuelve true si cambió algo. */
-export async function reconcileOne(rec: OutboundEmailRecord): Promise<boolean> {
+export interface ReconcileResult {
+  changed: boolean;
+  /** Motivo por el que no se pudo consultar a Resend (null si la consulta funcionó). */
+  error: string | null;
+}
+
+/**
+ * Consulta a Resend y aplica/guarda el estado real de un correo. Antes un fallo
+ * de Resend (p. ej. llave restringida a "solo enviar") se tragaba en silencio y
+ * el correo se quedaba en "Programado" para siempre: ahora el motivo se devuelve
+ * y se registra.
+ */
+export async function reconcileOne(rec: OutboundEmailRecord): Promise<ReconcileResult> {
   const resend = getResendClient();
-  if (!resend || !rec.resendEmailId) return false;
+  if (!resend || !rec.resendEmailId) return { changed: false, error: null };
   try {
     const { data, error } = await resend.emails.get(rec.resendEmailId);
-    if (error || !data) return false;
+    if (error || !data) {
+      const reason = `${error?.name || "error"}: ${error?.message || "Resend no devolvió datos"}`;
+      console.error(`Resend no permitió consultar el correo ${rec.id}: ${reason}`);
+      return { changed: false, error: reason };
+    }
     const patch = patchFromResendEvent(rec, data.last_event, new Date().toISOString());
-    if (!patch) return false;
+    if (!patch) return { changed: false, error: null };
     Object.assign(rec, patch, { updatedAt: new Date().toISOString() });
     await updateOutboundEmail(rec.id, patch);
-    return true;
+    return { changed: true, error: null };
   } catch (err) {
     console.error(`No se pudo sincronizar el correo ${rec.id} con Resend:`, err);
-    return false;
+    return { changed: false, error: err instanceof Error ? err.message : "Error desconocido" };
   }
+}
+
+// Orden en que avanza un correo; un evento atrasado (p. ej. "sent" llegando después
+// de "delivered") no debe hacerlo retroceder.
+const EVENT_RANK: Record<string, number> = { scheduled: 0, sent: 1, delivery_delayed: 1, delivered: 2, opened: 3, clicked: 4 };
+
+/**
+ * Aplica un evento de webhook de Resend (email.sent, email.delivered, email.bounced…) al
+ * registro correspondiente. Devuelve false si el correo no es del Redactor (hay otros correos
+ * del Hub que no se guardan aquí) o si el evento no cambia nada.
+ */
+export async function applyResendWebhookEvent(resendEmailId: string, eventType: string): Promise<boolean> {
+  const lastEvent = eventType.replace(/^email\./, "");
+  // "scheduled" es la confirmación inicial del propio envío; "received" son correos entrantes.
+  if (lastEvent === "scheduled" || lastEvent === "received") return false;
+
+  const snap = await outboundEmailsCollection().where("resendEmailId", "==", resendEmailId).limit(1).get();
+  if (snap.empty) return false;
+  const rec = { ...(snap.docs[0].data() as OutboundEmailRecord), id: snap.docs[0].id };
+
+  // Un correo cancelado a propósito no vuelve a "enviado" por un evento tardío.
+  if (rec.status === "canceled") return false;
+  const incomingRank = EVENT_RANK[lastEvent];
+  const currentRank = EVENT_RANK[normalizeStoredEvent(rec.lastEvent)];
+  if (incomingRank !== undefined && currentRank !== undefined && rec.status === "sent" && incomingRank < currentRank) return false;
+
+  const patch = patchFromResendEvent(rec, lastEvent, new Date().toISOString());
+  if (!patch) return false;
+  await updateOutboundEmail(rec.id, patch);
+  return true;
+}
+
+function normalizeStoredEvent(event: string | null): string {
+  return (event || "").toLowerCase().replace(/^email\./, "").trim();
 }
 
 /**
@@ -775,8 +824,17 @@ export async function reconcileOne(rec: OutboundEmailRecord): Promise<boolean> {
  * pasó y enviados recientes sin confirmación de entrega. Secuencial y con
  * pausa para respetar el límite de Resend; tolera fallos.
  */
-export async function reconcileOutboundEmails(list: OutboundEmailRecord[]): Promise<void> {
-  if (!getResendClient()) return;
+export interface ReconcileSummary {
+  /** Cuántos correos se intentó verificar contra Resend en esta pasada. */
+  checked: number;
+  updated: number;
+  /** Primer motivo de fallo, si Resend rechazó las consultas (null si todo bien). */
+  error: string | null;
+}
+
+export async function reconcileOutboundEmails(list: OutboundEmailRecord[]): Promise<ReconcileSummary> {
+  const summary: ReconcileSummary = { checked: 0, updated: 0, error: null };
+  if (!getResendClient()) return { ...summary, error: "RESEND_API_KEY no está configurada en el servidor." };
   const now = Date.now();
   const started = now;
 
@@ -796,8 +854,14 @@ export async function reconcileOutboundEmails(list: OutboundEmailRecord[]): Prom
     if (!first) await sleep(RESEND_CALL_GAP_MS);
     first = false;
     lastChecked.set(rec.id, Date.now());
-    await reconcileOne(rec);
+    const result = await reconcileOne(rec);
+    summary.checked++;
+    if (result.changed) summary.updated++;
+    if (result.error && !summary.error) summary.error = result.error;
   }
+  // Solo es un problema si NINGUNA consulta funcionó; un fallo suelto (429) se reintenta solo.
+  if (summary.updated > 0) summary.error = null;
+  return summary;
 }
 
 // ── Respuestas de error compartidas por las rutas ──────────────────────────

@@ -729,6 +729,15 @@ export const CHANGELOG: ChangelogEntry[] = [
     title: "Asigna el ID de Broker a todos de una vez",
     description: "En el Roster de Brokers aparece un aviso con cuántos brokers con cuenta anterior todavía no tienen ID, y un botón para asignárselo a todos. Se les da del más antiguo al más nuevo. Los nuevos brokers lo reciben al crear su cuenta.",
     tabHint: "Panel de Admin → Roster de Brokers"
+  },
+  {
+    id: 78,
+    date: "2026-12-14",
+    audience: "staff",
+    icon: "Mail",
+    title: "Estado real de los correos del Centro de Rondas",
+    description: "Los correos programados ya no se quedan en «Programado» después de enviarse: el estado se actualiza solo (enviado, entregado, rebotado) con los avisos de Resend. Si Resend no deja consultar el estado, la Bandeja de salida ahora muestra un aviso con el motivo en vez de quedarse callada.",
+    tabHint: "Centro de Rondas → Bandeja de salida"
   }
 ];
 
