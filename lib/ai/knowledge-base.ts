@@ -87,7 +87,7 @@ export async function getKnowledgeBaseContext(): Promise<string> {
     console.error("Error cargando FAQs desde Firestore:", error);
   }
 
-  const faqText = faqs.map(f => `P: ${f.question}\\nR: ${f.answer}`).join("\\n\\n");
+  const faqText = faqs.map(f => `P: ${f.question}\nR: ${f.answer}`).join("\n\n");
 
   // Catálogo con los overrides de precio/requisitos/proceso del admin ya
   // aplicados — si el admin edita algo desde "Catálogo de Servicios", el
@@ -102,12 +102,12 @@ Proceso: ${s.process.join("; ")}
 Comisión: ${s.comission}
 Tiempo estimado: ${s.timeframe}
 Departamento de escalación: ${s.centralDepartment}
-`).join("\\n");
+`).join("\n");
 
   // Costos de LLC
   const llcText = LLC_FEES_BY_STATE.map(
     s => `- ${s.state}: Filing Fee ${s.filingFee}, Anual/Bienal ${s.annualFee} (${s.website})`
-  ).join("\\n");
+  ).join("\n");
 
   return `
 --- BASE DE CONOCIMIENTO (FAQs) ---

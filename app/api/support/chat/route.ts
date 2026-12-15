@@ -27,6 +27,21 @@ const RATE_LIMIT_WINDOW_MS = 5 * 60 * 1000; // 5 minutos
 // guardando y mostrando en la UI normalmente.
 const MAX_HISTORY_MESSAGES_TO_MODEL = 20;
 
+// Tope de largo del mensaje: sin él, un solo mensaje enorme dispara el costo de
+// tokens (y se guarda completo en Firestore).
+const MAX_MESSAGE_LENGTH = 2000;
+
+// Barandilla de privacidad: el chat viaja a un proveedor externo de IA y se
+// guarda en Firestore, así que se ocultan los datos más sensibles ANTES de
+// guardar o enviar. Solo cubre patrones obvios (SSN con guiones, números largos
+// de tarjeta/cuenta); no detecta nombres ni direcciones — por eso el chat
+// también muestra el aviso "no pegues datos de clientes".
+function maskSensitiveData(text: string): string {
+  return text
+    .replace(/\b\d{3}-\d{2}-\d{4}\b/g, "[dato sensible oculto]")
+    .replace(/\b(?:\d[ -]?){13,19}\b/g, "[dato sensible oculto]");
+}
+
 async function resolveGuideDocuments(slugs: string[]) {
   if (!adminStorage || slugs.length === 0) return [];
 
@@ -94,9 +109,16 @@ export async function POST(request: Request) {
     const { message } = body;
     let { conversationId } = body;
 
-    if (!message) {
+    if (!message || typeof message !== "string") {
       return NextResponse.json({ error: "El mensaje es requerido" }, { status: 400 });
     }
+    if (message.length > MAX_MESSAGE_LENGTH) {
+      return NextResponse.json(
+        { error: `El mensaje es demasiado largo (máximo ${MAX_MESSAGE_LENGTH} caracteres). Resume tu pregunta.` },
+        { status: 400 }
+      );
+    }
+    const safeMessage = maskSensitiveData(message);
 
     if (!conversationId) {
       conversationId = await createSupportConversation(user.uid);
@@ -105,7 +127,7 @@ export async function POST(request: Request) {
     // Guardar el mensaje del usuario
     const userChatMessage: ChatMessage = {
       role: "user",
-      content: message,
+      content: safeMessage,
       createdAt: new Date().toISOString()
     };
     await addMessageToConversation(user.uid, conversationId, userChatMessage);
@@ -132,7 +154,7 @@ export async function POST(request: Request) {
     const aiResponse = await generateGeminiResponse(
       fullSystemInstruction,
       geminiHistory,
-      message
+      safeMessage
     );
 
     // Guardar respuesta del modelo
@@ -149,7 +171,6 @@ export async function POST(request: Request) {
     return NextResponse.json({
       answer: aiResponse.answer,
       conversationId,
-      sources: ["E360 Hub Knowledge Base", "Guías de Broker"],
       suggestEscalation: aiResponse.suggestEscalation,
       documents,
       videos

@@ -2,9 +2,10 @@
 
 import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Bot, X, Ticket } from "lucide-react";
+import { X, Ticket } from "lucide-react";
 import AIChatWidget from "./AIChatWidget";
 import EscalationModal from "./EscalationModal";
+import PieroAvatar from "./PieroAvatar";
 import { TicketCreatedIllustration } from "./illustrations";
 import { SupportTicketV2 } from "../../types";
 
@@ -53,9 +54,19 @@ export default function SupportChatBubble({ onNavigateToSupport }: SupportChatBu
         whileHover={{ scale: 1.05 }}
         whileTap={{ scale: 0.95 }}
         className="fixed bottom-6 right-6 z-[90] w-14 h-14 rounded-full bg-gradient-to-br from-cyan-400 to-blue-600 text-black flex items-center justify-center shadow-[0_0_25px_rgba(0,224,240,0.4)]"
-        aria-label={isOpen ? "Cerrar asistente de soporte" : "Abrir asistente de soporte"}
+        aria-label={isOpen ? "Cerrar a Piero, asistente de IA" : "Abrir a Piero, asistente de IA"}
+        title="Piero — Asistente IA de E360"
       >
-        {isOpen ? <X size={24} /> : <Bot size={26} />}
+        {isOpen ? (
+          <X size={24} />
+        ) : (
+          <>
+            <PieroAvatar size={52} className="ring-0" />
+            <span className="absolute -top-1 -right-1 rounded-full bg-cyan-400 px-1.5 py-0.5 text-[9px] font-black leading-none text-black ring-2 ring-[#030812]">
+              IA
+            </span>
+          </>
+        )}
       </motion.button>
 
       <AnimatePresence>

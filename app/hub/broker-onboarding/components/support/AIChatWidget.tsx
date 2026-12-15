@@ -2,9 +2,10 @@
 
 import { useState, useRef, useEffect } from "react";
 import { motion } from "framer-motion";
-import { Bot, User, Send, ArrowUpRight, Loader2, AlertCircle, FileText, Download, PlayCircle } from "lucide-react";
+import { User, Send, ArrowUpRight, Loader2, AlertCircle, FileText, Download, PlayCircle } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
-import { ChatWelcomeIllustration } from "./illustrations";
+import PieroAvatar from "./PieroAvatar";
+import ChatMarkdown from "./ChatMarkdown";
 
 interface ChatDocument {
   title: string;
@@ -19,7 +20,6 @@ interface ChatVideo {
 interface Message {
   role: "user" | "assistant" | "system";
   content: string;
-  sources?: string[];
   suggestEscalation?: boolean;
   documents?: ChatDocument[];
   videos?: ChatVideo[];
@@ -113,7 +113,6 @@ export default function AIChatWidget({ onEscalate, initialQuestion, onInitialQue
         {
           role: "assistant",
           content: data.answer,
-          sources: data.sources,
           suggestEscalation: data.suggestEscalation,
           documents: data.documents,
           videos: data.videos,
@@ -165,13 +164,11 @@ export default function AIChatWidget({ onEscalate, initialQuestion, onInitialQue
       
       {/* Header */}
       <div className="p-5 border-b border-gray-800/80 bg-[#05101F]/80 flex items-center gap-4 z-10">
-        <div className="w-10 h-10 rounded-xl bg-cyan-500/10 text-cyan-400 flex items-center justify-center shadow-[0_0_15px_rgba(0,224,240,0.2)]">
-          <Bot size={22} />
-        </div>
+        <PieroAvatar size={44} className="shadow-[0_0_15px_rgba(0,224,240,0.25)]" />
         <div>
           <h3 className="font-extrabold text-white text-base flex items-center gap-2">
-            Asistente IA E360
-            <span className="bg-cyan-500/20 text-cyan-400 text-[9px] px-2 py-0.5 rounded-full border border-cyan-500/30 uppercase tracking-widest">En Línea</span>
+            Piero
+            <span className="bg-cyan-500/20 text-cyan-400 text-[9px] px-2 py-0.5 rounded-full border border-cyan-500/30 uppercase tracking-widest">Asistente IA</span>
           </h3>
           <p className="text-xs text-gray-400">Respuestas inmediatas sobre servicios, CRM y comisiones</p>
         </div>
@@ -180,15 +177,15 @@ export default function AIChatWidget({ onEscalate, initialQuestion, onInitialQue
       {/* Messages */}
       <div className="flex-1 overflow-y-auto p-6 space-y-6 z-10 scrollbar-thin scrollbar-thumb-gray-800 scrollbar-track-transparent">
         {messages.length === 0 ? (
-          <div className="h-full flex flex-col items-center justify-center text-center space-y-6">
-            <ChatWelcomeIllustration size={104} />
+          <div className="min-h-full flex flex-col items-center justify-center text-center space-y-4">
+            <PieroAvatar size={80} className="shadow-[0_0_25px_rgba(0,224,240,0.25)]" />
             <div className="space-y-2">
-              <h4 className="text-lg font-bold text-white">¿En qué puedo ayudarte hoy?</h4>
+              <h4 className="text-lg font-bold text-white">¡Hola! Soy Piero, ¿en qué te ayudo?</h4>
               <p className="text-xs text-gray-400 max-w-sm">
-                Soy tu asistente especializado en el catálogo de servicios E360, configuraciones de StartPoint CRM y políticas de comisiones.
+                Soy el asistente de IA de E360 y te oriento con servicios, StartPoint CRM y comisiones. Puedo equivocarme: confirma los datos importantes con tu departamento.
               </p>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full max-w-lg mt-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full max-w-lg mt-2">
               {SUGGESTED_QUESTIONS.map((q, i) => (
                 <button
                   key={i}
@@ -210,11 +207,13 @@ export default function AIChatWidget({ onEscalate, initialQuestion, onInitialQue
                 className={`flex gap-3 max-w-[85%] ${msg.role === "user" ? "ml-auto flex-row-reverse" : ""}`}
               >
                 {msg.role !== "system" && (
-                  <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
-                    msg.role === "user" ? "bg-blue-600/20 text-blue-400" : "bg-cyan-500/20 text-cyan-400"
-                  }`}>
-                    {msg.role === "user" ? <User size={14} /> : <Bot size={14} />}
-                  </div>
+                  msg.role === "user" ? (
+                    <div className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 bg-blue-600/20 text-blue-400">
+                      <User size={14} />
+                    </div>
+                  ) : (
+                    <PieroAvatar size={32} />
+                  )
                 )}
                 
                 <div className={`space-y-2 ${msg.role === "user" ? "text-right" : ""}`}>
@@ -225,19 +224,8 @@ export default function AIChatWidget({ onEscalate, initialQuestion, onInitialQue
                         ? "bg-red-500/10 border border-red-500/30 text-red-400 text-xs w-full text-center"
                         : "bg-[#05101F] border border-gray-800 text-gray-300 rounded-tl-sm shadow-sm"
                   }`}>
-                    {msg.content}
+                    {msg.role === "assistant" ? <ChatMarkdown text={msg.content} /> : msg.content}
                   </div>
-                  
-                  {/* Fuentes citadas */}
-                  {msg.sources && msg.sources.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5 mt-2">
-                      {msg.sources.map((src, idx) => (
-                        <span key={idx} className="px-2 py-0.5 bg-gray-800/60 border border-gray-700 rounded-md text-[9px] font-mono text-gray-400">
-                          {src}
-                        </span>
-                      ))}
-                    </div>
-                  )}
 
                   {/* Documentos/guías relevantes */}
                   {msg.documents && msg.documents.length > 0 && (
@@ -295,9 +283,7 @@ export default function AIChatWidget({ onEscalate, initialQuestion, onInitialQue
             
             {isLoading && (
               <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex gap-3 max-w-[85%]">
-                <div className="w-8 h-8 rounded-full bg-cyan-500/10 text-cyan-400 flex items-center justify-center shrink-0">
-                  <Bot size={14} />
-                </div>
+                <PieroAvatar size={32} />
                 <div className="p-4 rounded-2xl bg-[#05101F] border border-gray-800 rounded-tl-sm flex items-center gap-2">
                   <span className="w-1.5 h-1.5 bg-cyan-500 rounded-full animate-bounce" style={{ animationDelay: "0ms" }} />
                   <span className="w-1.5 h-1.5 bg-cyan-500 rounded-full animate-bounce" style={{ animationDelay: "150ms" }} />
@@ -311,7 +297,10 @@ export default function AIChatWidget({ onEscalate, initialQuestion, onInitialQue
       </div>
 
       {/* Input */}
-      <div className="p-4 bg-[#05101F]/90 border-t border-gray-800/80 z-10">
+      <div className="px-4 pt-3 pb-4 bg-[#05101F]/90 border-t border-gray-800/80 z-10">
+        <p className="mb-2 text-[10px] leading-snug text-gray-500">
+          Piero es un asistente de IA y puede equivocarse. No escribas SSN, números de cuenta ni otros datos personales de clientes.
+        </p>
         <form 
           onSubmit={(e) => { e.preventDefault(); handleSend(input); }}
           className="relative flex items-center"

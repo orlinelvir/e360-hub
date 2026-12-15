@@ -37,3 +37,17 @@ body {
   color: var(--foreground);
   font-family: var(--font-sans), system-ui, sans-serif;
 }
+
+/* Piero (avatar del asistente de IA): parpadeo de los ojos. Respeta la
+   preferencia del sistema "reducir movimiento". */
+@keyframes piero-blink {
+  0%, 94%, 100% { transform: scaleY(1); }
+  97% { transform: scaleY(0.1); }
+}
+.piero-eyes {
+  animation: piero-blink 4s infinite;
+  transform-origin: 60px 35px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .piero-eyes { animation: none; }
+}

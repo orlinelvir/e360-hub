@@ -747,6 +747,15 @@ export const CHANGELOG: ChangelogEntry[] = [
     title: "Avisos claros al subir archivos",
     description: "Al admitir un cliente, si subes un archivo que no sirve (por ejemplo una página web .html en vez de un PDF, o una foto en formato HEIC) ahora te lo decimos de inmediato, con el nombre del archivo y qué hacer, en vez de un error genérico al final. El comprobante del pago de $10 acepta captura de pantalla (PNG, JPG, WEBP) o PDF.",
     tabHint: "Mis Clientes → Admitir Cliente"
+  },
+  {
+    id: 80,
+    date: "2026-12-15",
+    audience: "broker",
+    icon: "Bot",
+    title: "Conoce a Piero, tu asistente de IA",
+    description: "El asistente del botón flotante ahora tiene cara y nombre: Piero. Responde con formato claro (listas y negritas), oculta automáticamente números de SSN o tarjeta si se te escapan, y te recuerda que es una IA que puede equivocarse. Si está saturado, te dirige a Soporte VIP para hablar con una persona.",
+    tabHint: "Botón flotante de Piero (abajo a la derecha)"
   }
 ];
 
