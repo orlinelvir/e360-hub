@@ -181,7 +181,7 @@ export async function POST(request: Request) {
       /^Timeout esperando modelo|^Error en API Gemini|^Respuesta vacía de Gemini|^No se pudo conectar con el Asistente IA/.test(error.message)
     ) {
       return NextResponse.json(
-        { error: "El Asistente IA no está disponible en este momento (alta demanda). Intenta de nuevo en unos minutos." },
+        { error: "El Asistente IA está saturado en este momento (alta demanda de Google). Intenta de nuevo en un minuto o escribe a un agente de soporte desde la pestaña Soporte VIP." },
         { status: 503 }
       );
     }

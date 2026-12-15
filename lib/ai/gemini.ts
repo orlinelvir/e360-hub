@@ -32,15 +32,22 @@ export interface GeminiResponse {
   relevantVideoSlugs: string[];
 }
 
-// gemini-2.0-flash y gemini-1.5-flash fueron descontinuados por Google (404 en producción,
-// confirmado en logs de Vercel el 2026-09-02). gemini-3.6-flash es el reemplazo directo que
-// la propia API de Google indicó en el error, pero devolvió 503 "alta demanda" en la primera
-// prueba — modelo recién lanzado, capacidad inestable. Se agregan dos respaldos en cadena
-// (3.7-flash y 3.5-flash-lite, este último con pool de capacidad separado por ser "lite")
-// en vez de solo uno, y un timeout por intento para no agotar el tiempo de la función
-// serverless esperando a un solo modelo saturado.
-const MODELS = ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"];
-const PER_MODEL_TIMEOUT_MS = 12_000;
+// Cadena del chat de soporte: la misma de las demás rutas + un 4.º respaldo.
+// 2026-12-15: en producción se vio a los 3 modelos de GEMINI_MODEL_CHAIN devolver
+// 503 "alta demanda" a la vez (Google, no la cuota: cero 429 en los logs), y
+// gemini-3.6-flash además se queda colgado hasta agotar el timeout. Los
+// gemini-2.5-* ya no existen para esta clave (404), así que el respaldo extra es
+// gemini-3.1-flash-lite (respondió estable en las pruebas del mismo día).
+const CHAT_MODEL_CHAIN = [...GEMINI_MODEL_CHAIN, "gemini-3.1-flash-lite"];
+// Timeout por intento: un modelo colgado no debe consumir 12 s del total (la
+// función del chat tiene maxDuration = 45 s).
+const PER_MODEL_TIMEOUT_MS = 9_000;
+// Si TODA la cadena falló por saturación (503/timeout, no por cuota), se reintenta
+// una sola vez tras una pausa corta: los picos de "alta demanda" suelen durar segundos.
+const RETRY_PASS_DELAY_MS = 1_500;
+const RETRY_PASS_MAX_ELAPSED_MS = 22_000;
+// Tope total de espera de modelos (el resto de los 45 s de maxDuration es Firestore).
+const TOTAL_BUDGET_MS = 36_000;
 
 /**
  * Llama a la API REST de Gemini con soporte para múltiples modelos y fallback automático.
@@ -92,76 +99,95 @@ IMPORTANTE: DEBES RESPONDER ÚNICAMENTE EN FORMATO JSON VÁLIDO CON LA SIGUIENTE
   payload.system_instruction.parts[0].text = promptForJson;
 
   let lastError: Error | null = null;
-  let rateLimitedCount = 0;
+  const startedAt = Date.now();
 
-  for (const model of MODELS) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), PER_MODEL_TIMEOUT_MS);
-    try {
-      const response = await fetch(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify(payload),
-        signal: controller.signal
-      });
+  // Hasta 2 pasadas por la cadena: la 2.ª solo si la 1.ª falló por saturación.
+  for (let pass = 0; pass < 2; pass++) {
+    let rateLimitedCount = 0;
 
-      if (!response.ok) {
-        if (response.status === 429) {
-          // Cuota por modelo: un 429 no agota la cadena (ver generateGeminiJson).
-          console.warn(`Rate limit alcanzado con modelo ${model}, probando el siguiente.`);
-          rateLimitedCount++;
-          lastError = new Error("rate_limit");
+    for (const model of CHAT_MODEL_CHAIN) {
+      // Presupuesto total: con 2 pasadas nunca debe pasar del maxDuration de la ruta.
+      const remainingMs = TOTAL_BUDGET_MS - (Date.now() - startedAt);
+      if (remainingMs < 2_000) {
+        lastError = lastError || new Error("Timeout esperando modelo (presupuesto de tiempo agotado)");
+        break;
+      }
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), Math.min(PER_MODEL_TIMEOUT_MS, remainingMs));
+      try {
+        const response = await fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify(payload),
+          signal: controller.signal
+        });
+
+        if (!response.ok) {
+          if (response.status === 429) {
+            // Cuota por modelo: un 429 no agota la cadena (ver generateGeminiJson).
+            console.warn(`Rate limit alcanzado con modelo ${model}, probando el siguiente.`);
+            rateLimitedCount++;
+            lastError = new Error("rate_limit");
+            continue;
+          }
+          const errorText = await response.text();
+          console.warn(`Aviso: Error con modelo ${model} (${response.status}):`, errorText);
+          lastError = new Error(`Error en API Gemini (${response.status})`);
           continue;
         }
-        const errorText = await response.text();
-        console.warn(`Aviso: Error con modelo ${model} (${response.status}):`, errorText);
-        lastError = new Error(`Error en API Gemini (${response.status})`);
-        continue;
-      }
 
-      const data = await response.json();
-      const responseText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+        const data = await response.json();
+        const responseText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
 
-      if (!responseText) {
-        lastError = new Error("Respuesta vacía de Gemini");
-        continue;
-      }
+        if (!responseText) {
+          lastError = new Error("Respuesta vacía de Gemini");
+          continue;
+        }
 
-      try {
-        const cleanJsonStr = responseText.replace(/^\s*```json/i, "").replace(/```\s*$/i, "").trim();
-        const parsed = JSON.parse(cleanJsonStr);
-        return {
-          answer: parsed.answer || responseText,
-          suggestEscalation: !!parsed.suggestEscalation,
-          relevantGuideSlugs: Array.isArray(parsed.relevantGuideSlugs) ? parsed.relevantGuideSlugs : [],
-          relevantVideoSlugs: Array.isArray(parsed.relevantVideoSlugs) ? parsed.relevantVideoSlugs : []
-        };
-      } catch {
-        return {
-          answer: responseText,
-          suggestEscalation: false,
-          relevantGuideSlugs: [],
-          relevantVideoSlugs: []
-        };
+        try {
+          const cleanJsonStr = responseText.replace(/^\s*```json/i, "").replace(/```\s*$/i, "").trim();
+          const parsed = JSON.parse(cleanJsonStr);
+          return {
+            answer: parsed.answer || responseText,
+            suggestEscalation: !!parsed.suggestEscalation,
+            relevantGuideSlugs: Array.isArray(parsed.relevantGuideSlugs) ? parsed.relevantGuideSlugs : [],
+            relevantVideoSlugs: Array.isArray(parsed.relevantVideoSlugs) ? parsed.relevantVideoSlugs : []
+          };
+        } catch {
+          return {
+            answer: responseText,
+            suggestEscalation: false,
+            relevantGuideSlugs: [],
+            relevantVideoSlugs: []
+          };
+        }
+      } catch (err) {
+        if (err instanceof Error && err.name === "AbortError") {
+          console.warn(`Timeout (${PER_MODEL_TIMEOUT_MS}ms) esperando al modelo ${model}.`);
+          lastError = new Error(`Timeout esperando modelo ${model}`);
+        } else {
+          lastError = err instanceof Error ? err : new Error(String(err));
+        }
+      } finally {
+        clearTimeout(timeout);
       }
-    } catch (err) {
-      if (err instanceof Error && err.name === "AbortError") {
-        console.warn(`Timeout (${PER_MODEL_TIMEOUT_MS}ms) esperando al modelo ${model}.`);
-        lastError = new Error(`Timeout esperando modelo ${model}`);
-      } else {
-        lastError = err instanceof Error ? err : new Error(String(err));
-      }
-    } finally {
-      clearTimeout(timeout);
     }
+
+    // Todos devolvieron 429 → cuota real agotada; reintentar no sirve.
+    if (rateLimitedCount === CHAT_MODEL_CHAIN.length) {
+      throw new Error("rate_limit");
+    }
+
+    // Saturación (503 / timeout / vacío) en toda la cadena: un reintento corto.
+    const canRetry = pass === 0 && Date.now() - startedAt < RETRY_PASS_MAX_ELAPSED_MS;
+    if (!canRetry) break;
+    console.warn("Toda la cadena de Gemini falló por saturación, reintentando una vez.");
+    await new Promise((resolve) => setTimeout(resolve, RETRY_PASS_DELAY_MS));
   }
 
-  if (rateLimitedCount === MODELS.length) {
-    throw new Error("rate_limit");
-  }
   throw lastError || new Error("No se pudo conectar con el Asistente IA");
 }
 
