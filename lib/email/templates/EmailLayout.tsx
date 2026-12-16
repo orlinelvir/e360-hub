@@ -24,7 +24,7 @@ interface EmailLayoutProps {
 
 export default function EmailLayout({ previewText, eyebrow, audience = "broker", replyable = false, children }: EmailLayoutProps) {
   return (
-    <Html>
+    <Html lang="es">
       <Head />
       <Preview>{previewText}</Preview>
       <Body style={styles.body}>
