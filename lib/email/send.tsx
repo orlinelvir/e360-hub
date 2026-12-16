@@ -1,3 +1,4 @@
+import { render } from "@react-email/components";
 import { getResendClient, EMAIL_FROM, HARD_MONEY_WORK_SCOPE_EMAIL, CREDIT_REPAIR_NEW_APPLICATION_EMAIL, NEW_CASE_SUPPORT_EMAIL } from "./client";
 import CaseStatusEmail, { CaseEmailStatus } from "./templates/CaseStatusEmail";
 import CreditRepairStatusEmail, { CreditRepairEmailStatus } from "./templates/CreditRepairStatusEmail";
@@ -318,19 +319,36 @@ export async function sendPasswordResetEmail(params: PasswordResetEmailParams): 
     throw new Error("El broker no tiene email registrado.");
   }
 
-  await resend.emails.send({
+  const email = (
+    <PasswordResetEmail
+      brokerName={params.brokerName}
+      authorName={params.authorName}
+      resetLink={params.resetLink}
+      usesGoogle={params.usesGoogle}
+    />
+  );
+
+  // Versión en texto plano además del HTML: un correo solo-HTML suma puntos de
+  // spam en los filtros corporativos (Proofpoint, Mimecast, SpamAssassin) y
+  // algunos clientes lo muestran peor. Sin emoji en el asunto por lo mismo:
+  // los correos de "restablece tu contraseña" ya los miran con lupa.
+  const [html, text] = await Promise.all([render(email), render(email, { plainText: true })]);
+
+  // resend.emails.send NO lanza excepción ante errores de la API (dominio sin
+  // verificar, destinatario inválido, límite de Resend...): devuelve { data, error }.
+  // Hay que revisarlo, o un envío rechazado se reportaría como enviado y la
+  // persona esperaría un correo que nunca sale.
+  const { error } = await resend.emails.send({
     from: EMAIL_FROM,
     to: params.brokerEmail,
-    subject: "🔐 Restablece tu contraseña de E360 Hub",
-    react: (
-      <PasswordResetEmail
-        brokerName={params.brokerName}
-        authorName={params.authorName}
-        resetLink={params.resetLink}
-        usesGoogle={params.usesGoogle}
-      />
-    ),
+    subject: "Restablece tu contraseña de E360 Hub",
+    html,
+    text,
+    tags: [{ name: "type", value: "password_reset" }],
   });
+  if (error) {
+    throw new Error(`Resend rechazó el correo de restablecer contraseña: ${error.name} — ${error.message}`);
+  }
 }
 
 interface MissingApplicationEmailParams {

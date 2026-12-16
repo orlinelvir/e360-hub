@@ -35,11 +35,14 @@ export default function EmailLayout({ previewText, eyebrow, audience = "broker",
             <table role="presentation" cellPadding={0} cellSpacing={0} style={{ width: "100%" }}>
               <tbody>
                 <tr>
-                  <td style={{ width: 44 }}>
+                  <td style={{ width: 88 }}>
+                    {/* email-logo.png: el logo recortado a su contenido y a 2x (176x79),
+                        mostrado a 88x40. El logo.png original es de 4801x2746 con mucho
+                        margen transparente — forzado a un cuadrado salía deformado. */}
                     <Img
-                      src={`${APP_BASE_URL}/logo.png`}
+                      src={`${APP_BASE_URL}/email-logo.png`}
                       alt={audience === "client" ? "" : "E360"}
-                      width="40"
+                      width="88"
                       height="40"
                       style={styles.logo}
                     />
@@ -105,7 +108,6 @@ const styles: Record<string, React.CSSProperties> = {
     borderBottom: "1px solid #1B2C45",
   },
   logo: {
-    borderRadius: "10px",
     display: "block",
   },
   eyebrow: {
