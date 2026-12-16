@@ -231,14 +231,14 @@ export default function BrokerOnboardingClient() {
     setIsLoadingAuth(true);
     try {
       await resetPassword(targetEmail);
-      setResetInfo(`Enviamos un enlace de recuperación a ${targetEmail}. Revisa tu bandeja y la carpeta de spam.`);
+      // Respuesta genérica a propósito: por seguridad no confirmamos si el correo
+      // tiene cuenta. Si existe, el correo llega en pocos minutos.
+      setResetInfo(`Si ${targetEmail} tiene una cuenta, te enviamos un enlace para restablecer tu contraseña. Puede tardar unos minutos: revisa también la carpeta de spam.`);
     } catch (err: unknown) {
       const fbErr = err as { code?: string; message?: string };
       console.error("Error al restablecer contraseña:", err);
       if (fbErr.code === "auth/invalid-email") {
         setLoginError("El formato del correo electrónico no es válido.");
-      } else if (fbErr.code === "auth/user-not-found") {
-        setLoginError("No existe una cuenta con ese correo. Verifica o regístrate.");
       } else if (fbErr.code === "auth/too-many-requests") {
         setLoginError("Demasiadas solicitudes. Intenta de nuevo en unos minutos.");
       } else {

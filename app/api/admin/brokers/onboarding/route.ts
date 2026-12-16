@@ -4,9 +4,9 @@ import { verifyAuthToken, adminDb, adminAuth } from "@/lib/firebase-admin";
 import { resolveUserRole, hasPermission } from "@/lib/roles";
 import { getGHLContacts, validateGHLCredentials, CRMError } from "@/lib/ghl";
 import { sendBrokerOnboardingEmail, sendPasswordResetEmail } from "@/lib/email/send";
+import { buildBrandedResetLink } from "@/lib/auth/reset-link";
 import { createNotification } from "@/lib/services/notification-service";
 import { encrypt, decrypt } from "@/lib/crypto";
-import { APP_BASE_URL } from "@/lib/email/client";
 import { OnboardingStage } from "@/app/hub/broker-onboarding/types";
 import { REFERRAL_COMMISSION } from "@/lib/constants/broker";
 
@@ -230,9 +230,7 @@ export async function PATCH(request: Request) {
       }
 
       try {
-        const resetLink = await adminAuth.generatePasswordResetLink(brokerEmail, {
-          url: `${APP_BASE_URL}/hub/broker-onboarding`
-        });
+        const resetLink = await buildBrandedResetLink(brokerEmail);
         const authorSnap = await adminDb.collection("brokers").doc(user.uid).get();
         const authorName = authorSnap.data()?.displayName || authorSnap.data()?.name || user.email || "Equipo E360";
         await sendPasswordResetEmail({ brokerEmail, brokerName, authorName, resetLink });

@@ -4,8 +4,8 @@ import type { NextRequest } from "next/server";
 /**
  * Proxy de autenticación para el portal privado /hub.
  * 
- * Rutas protegidas: cualquier sub-ruta de /hub/* EXCEPTO /hub/broker-onboarding,
- * que sirve como punto de entrada (login + onboarding).
+ * Rutas protegidas: cualquier sub-ruta de /hub/* EXCEPTO /hub/broker-onboarding
+ * (punto de entrada: login + onboarding) y /hub/restablecer (restablecer contraseña).
  * 
  * La verificación completa del token (firma Firebase) la realiza el servidor
  * en cada API Route mediante verifyAuthToken() de firebase-admin.ts.
@@ -19,8 +19,9 @@ export function proxy(request: NextRequest) {
 
   const { pathname } = request.nextUrl;
 
-  // La página de onboarding/login es el único punto de entrada público del hub
-  const isEntryPage = pathname === "/hub/broker-onboarding";
+  // Páginas públicas del hub: el login/onboarding y el restablecer contraseña
+  // (a esta llega quien NO puede entrar, desde el enlace del correo).
+  const isEntryPage = pathname === "/hub/broker-onboarding" || pathname === "/hub/restablecer";
 
   // Proteger todas las rutas /hub/* excepto la página de entrada
   if (pathname.startsWith("/hub") && !isEntryPage && !isAuthenticated) {

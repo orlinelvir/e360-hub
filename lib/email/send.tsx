@@ -297,15 +297,18 @@ export async function sendBrokerOnboardingEmail(params: BrokerOnboardingEmailPar
 
 interface PasswordResetEmailParams {
   brokerEmail: string;
-  brokerName: string;
-  authorName: string;
+  brokerName?: string;
+  /** Solo en el flujo del admin ("Enviar reset" en Torre de Control). Sin él, es el correo de "olvidé mi contraseña". */
+  authorName?: string;
   resetLink: string;
+  /** La cuenta no tiene contraseña, entra con Google: el correo lo aclara. */
+  usesGoogle?: boolean;
 }
 
 // A diferencia de las demás funciones de este archivo, esta SÍ lanza el error
-// en vez de solo loguearlo: aquí el correo ES la acción principal que pidió el
-// admin (enviar el reset), no un efecto secundario de otra cosa — si Resend
-// falla, el admin necesita saberlo para reintentar o avisar al broker por otro medio.
+// en vez de solo loguearlo: aquí el correo ES la acción principal (el reset que
+// pidió el admin o el propio broker), no un efecto secundario de otra cosa — si
+// Resend falla, quien lo pidió necesita saberlo para reintentar o buscar otro medio.
 export async function sendPasswordResetEmail(params: PasswordResetEmailParams): Promise<void> {
   const resend = getResendClient();
   if (!resend) {
@@ -324,6 +327,7 @@ export async function sendPasswordResetEmail(params: PasswordResetEmailParams): 
         brokerName={params.brokerName}
         authorName={params.authorName}
         resetLink={params.resetLink}
+        usesGoogle={params.usesGoogle}
       />
     ),
   });

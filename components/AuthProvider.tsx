@@ -7,7 +7,6 @@ import {
   createUserWithEmailAndPassword, 
   signInWithPopup, 
   signOut,
-  sendPasswordResetEmail,
   User 
 } from "firebase/auth";
 import { doc, getDoc, setDoc } from "firebase/firestore";
@@ -182,8 +181,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await signInWithPopup(auth, googleProvider);
   };
 
+  // El reset ya no usa sendPasswordResetEmail del SDK de Firebase (correo genérico
+  // en inglés y sin aviso si la cuenta no existe): pasa por /api/auth/password-reset,
+  // que envía la plantilla de E360 por Resend. Los errores llevan un `code` con el
+  // mismo formato que los de Firebase para que la pantalla de login los siga leyendo.
   const resetPassword = async (email: string) => {
-    await sendPasswordResetEmail(auth, email);
+    const res = await fetch("/api/auth/password-reset", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email }),
+    });
+    if (res.ok) return;
+
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    const err = new Error(data.error || "No se pudo enviar el correo de recuperación.") as Error & { code?: string };
+    if (res.status === 400) err.code = "auth/invalid-email";
+    else if (res.status === 429) err.code = "auth/too-many-requests";
+    throw err;
   };
 
   const logout = async () => {

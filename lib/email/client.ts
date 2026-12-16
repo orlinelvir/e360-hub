@@ -21,7 +21,12 @@ export function getResendClient(): Resend | null {
  */
 export const EMAIL_FROM = process.env.RESEND_FROM_EMAIL || "E360 Hub <onboarding@resend.dev>";
 
-export const APP_BASE_URL = process.env.NEXT_PUBLIC_APP_URL || "https://emprende360.biz";
+// Con "www": el dominio sin www redirige (308) a www y NO está en "Authorized
+// domains" de Firebase Auth — con él, los enlaces con continueUrl fallaban con
+// "Domain not allowlisted by project" y los logos de los correos pasaban por un
+// redirect (algunos clientes de correo no los siguen). NEXT_PUBLIC_APP_URL no
+// está definida en Vercel, así que este default ES el valor de producción.
+export const APP_BASE_URL = process.env.NEXT_PUBLIC_APP_URL || "https://www.emprende360.biz";
 
 // Bandeja interna de underwriting para préstamos Hard Money — pedido de JP
 // por nota de voz para que el work scope (cotización del negocio) le llegue

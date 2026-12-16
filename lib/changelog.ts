@@ -756,6 +756,15 @@ export const CHANGELOG: ChangelogEntry[] = [
     title: "Conoce a Piero, tu asistente de IA",
     description: "El asistente del botón flotante ahora tiene cara y nombre: Piero. Responde con formato claro (listas y negritas), oculta automáticamente números de SSN o tarjeta si se te escapan, y te recuerda que es una IA que puede equivocarse. Si está saturado, te dirige a Soporte VIP para hablar con una persona.",
     tabHint: "Botón flotante de Piero (abajo a la derecha)"
+  },
+  {
+    id: 81,
+    date: "2026-12-16",
+    audience: "all",
+    icon: "KeyRound",
+    title: "Restablecer contraseña, ahora en español y con la marca E360",
+    description: "Si olvidas tu contraseña, el correo de recuperación ahora llega con el diseño de E360 Hub y en español (antes era un correo genérico en inglés que a veces caía en spam). El enlace te lleva a una pantalla del Hub para crear tu nueva contraseña. Por seguridad, la pantalla de acceso ya no confirma si un correo tiene cuenta: si existe, el correo te llega en pocos minutos.",
+    tabHint: "Pantalla de acceso → ¿Olvidaste tu contraseña?"
   }
 ];
 
