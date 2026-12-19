@@ -3,9 +3,10 @@ import { FieldValue } from "firebase-admin/firestore";
 import { verifyAuthToken, adminDb, adminAuth } from "@/lib/firebase-admin";
 import { resolveUserRole, hasPermission } from "@/lib/roles";
 import { getGHLContacts, validateGHLCredentials, CRMError } from "@/lib/ghl";
-import { sendBrokerOnboardingEmail, sendPasswordResetEmail } from "@/lib/email/send";
+import { sendBrokerOnboardingEmail, sendPasswordResetEmail, sendLoginEmailChangedEmails } from "@/lib/email/send";
 import { buildBrandedResetLink } from "@/lib/auth/reset-link";
 import { createNotification } from "@/lib/services/notification-service";
+import { changeBrokerLoginEmail, EmailChangeError, maskEmail } from "@/lib/services/broker-email";
 import { encrypt, decrypt } from "@/lib/crypto";
 import { OnboardingStage } from "@/app/hub/broker-onboarding/types";
 import { REFERRAL_COMMISSION } from "@/lib/constants/broker";
@@ -78,6 +79,8 @@ export async function GET(request: Request) {
     return NextResponse.json({
       authStatus,
       lastLogin: data.lastLogin || null,
+      previousEmails: Array.isArray(data.previousEmails) ? data.previousEmails : [],
+      emailChangedAt: data.emailChangedAt || null,
       ghl: {
         ghlLocationId: data.ghlLocationId || "",
         ghlSubaccountEmail: data.ghlSubaccountEmail || "",
@@ -145,9 +148,25 @@ export async function PATCH(request: Request) {
       }
 
       try {
-        const result = (await getGHLContacts(locationId, brokerEmail, apiKey)) as GHLContactSearchResult;
-        const contact = result.contacts?.find((c) => (c.email || "").toLowerCase() === brokerEmail.toLowerCase());
-        const tags = (contact?.tags || []).map((t) => t.toLowerCase());
+        // El contacto de GHL conserva el correo con el que se registró: si el
+        // broker cambió su correo de acceso, también se busca por los anteriores
+        // (tope de 10 llamadas). Está pagado si CUALQUIERA de sus contactos trae la
+        // etiqueta de pago — no se queda con el primer contacto que aparezca.
+        const emailsToTry: string[] = [
+          brokerEmail,
+          ...(Array.isArray(brokerData.previousEmails) ? brokerData.previousEmails : [])
+        ].slice(0, 10);
+        let contact: NonNullable<GHLContactSearchResult["contacts"]>[number] | undefined;
+        const allTags: string[] = [];
+        for (const candidate of emailsToTry) {
+          const result = (await getGHLContacts(locationId, candidate, apiKey)) as GHLContactSearchResult;
+          const found = result.contacts?.find((c) => (c.email || "").toLowerCase() === candidate.toLowerCase());
+          if (found) {
+            contact = contact || found;
+            allTags.push(...(found.tags || []).map((t) => t.toLowerCase()));
+          }
+        }
+        const tags = allTags;
         const packagePaid = tags.includes(PAYMENT_TAG);
         const wasAlreadyPaid = Boolean(brokerData.packagePaid);
 
@@ -239,6 +258,70 @@ export async function PATCH(request: Request) {
         console.error("Error enviando reset de contraseña:", err);
         const message = err instanceof Error ? err.message : "Error desconocido";
         return NextResponse.json({ error: `No se pudo enviar el reset de contraseña: ${message}` }, { status: 502 });
+      }
+    }
+
+    if (action === "change_login_email") {
+      // Solo admin: toca la identidad de acceso de la cuenta (igual que reset y
+      // deshabilitar). La lógica y sus validaciones viven en broker-email.ts.
+      if (!hasPermission(role, "manage_account_security")) {
+        return NextResponse.json({ error: "Acceso restringido. Esta acción requiere permisos de administrador." }, { status: 403 });
+      }
+      if (!adminAuth) {
+        return NextResponse.json({ error: "Firebase Auth no está configurado en el servidor" }, { status: 500 });
+      }
+      const { newEmail, reason } = body;
+      if (typeof newEmail !== "string") {
+        return NextResponse.json({ error: "newEmail es requerido" }, { status: 400 });
+      }
+
+      try {
+        const authorSnap = await adminDb.collection("brokers").doc(user.uid).get();
+        const actorName = authorSnap.data()?.displayName || authorSnap.data()?.name || user.email || "Equipo E360";
+
+        const result = await changeBrokerLoginEmail({
+          db: adminDb,
+          auth: adminAuth,
+          actor: { uid: user.uid, email: user.email, name: actorName },
+          brokerId,
+          newEmail,
+          reason: typeof reason === "string" ? reason : undefined
+        });
+
+        // Avisos a los dos correos. El cambio ya está hecho: si un aviso falla se
+        // le dice al admin, pero no se deshace nada.
+        const notices = await sendLoginEmailChangedEmails({
+          oldEmail: result.oldEmail,
+          newEmail: result.newEmail,
+          maskedNewEmail: maskEmail(result.newEmail),
+          brokerName,
+          alsoUsesGoogle: result.alsoUsesGoogle
+        });
+
+        after(() =>
+          createNotification(brokerId, {
+            title: "Tu correo de acceso cambió",
+            message: `El equipo de E360 cambió tu correo de acceso a ${maskEmail(result.newEmail)}. Si no lo esperabas, escribe a soporte.`,
+            link: "perfil"
+          })
+        );
+
+        return NextResponse.json({
+          success: true,
+          oldEmail: result.oldEmail,
+          newEmail: result.newEmail,
+          alsoUsesGoogle: result.alsoUsesGoogle,
+          sessionsRevoked: result.sessionsRevoked,
+          repaired: result.repaired,
+          notices: { oldSent: notices.oldSent, newSent: notices.newSent, errors: notices.errors }
+        });
+      } catch (err) {
+        if (err instanceof EmailChangeError) {
+          return NextResponse.json({ error: err.message }, { status: err.status });
+        }
+        console.error("Error cambiando el correo de acceso del broker:", err);
+        const message = err instanceof Error ? err.message : "Error desconocido";
+        return NextResponse.json({ error: `No se pudo cambiar el correo: ${message}` }, { status: 502 });
       }
     }
 

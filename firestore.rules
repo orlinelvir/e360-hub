@@ -24,7 +24,7 @@ service cloud.firestore {
     // campos vía cliente — el guardado real de perfil pasa por /api/broker/profile
     // (Admin SDK), que ignora estas reglas.
     function protectedBrokerFields() {
-      return ['role', 'tier', 'packagePaid', 'referralEarnings', 'referredByUid', 'onboardingStage', 'ghlConnected', 'totalVolumeProcessed', 'totalCommissionsPaid', 'brokerId', 'brokerSequence', 'firstSaleAt', 'contractSignedAt', 'contractSignedMethod', 'bestQuizScore', 'quizPassed', 'quizPassedAt', 'businessCreditIntakeToken', 'businessCreditLogoPath', 'contractType', 'hourlyRateUSD', 'weeklyHoursExpected', 'contractNotes'];
+      return ['role', 'tier', 'packagePaid', 'referralEarnings', 'referredByUid', 'onboardingStage', 'ghlConnected', 'totalVolumeProcessed', 'totalCommissionsPaid', 'brokerId', 'brokerSequence', 'firstSaleAt', 'contractSignedAt', 'contractSignedMethod', 'bestQuizScore', 'quizPassed', 'quizPassedAt', 'businessCreditIntakeToken', 'businessCreditLogoPath', 'contractType', 'hourlyRateUSD', 'weeklyHoursExpected', 'contractNotes', 'previousEmails', 'emailChangedAt', 'emailChangedBy'];
     }
 
     // 0. Reglas para la colección de BROKERS & E360 Hub
@@ -41,7 +41,10 @@ service cloud.firestore {
           && (!('packagePaid' in request.resource.data) || request.resource.data.packagePaid == false)
           && (!('referralEarnings' in request.resource.data) || request.resource.data.referralEarnings == 0)
           && !('brokerId' in request.resource.data)
-          && !('brokerSequence' in request.resource.data))
+          && !('brokerSequence' in request.resource.data)
+          && !('previousEmails' in request.resource.data)
+          && !('emailChangedAt' in request.resource.data)
+          && !('emailChangedBy' in request.resource.data))
         || (isAuthenticated() && getRole() == 'admin');
 
       allow update: if (isOwner(userId)
@@ -306,6 +309,12 @@ service cloud.firestore {
     // borradores. Solo Admin SDK (/api/credit-repair/emails); ni un admin
     // logueado lee/escribe esto directo desde el navegador.
     match /outboundEmails/{id} {
+      allow read, write: if false;
+    }
+
+    // Bitácora de cambios de correo de acceso de brokers (quién, cuándo, de qué
+    // correo a cuál). Solo Admin SDK, desde /api/admin/brokers/onboarding.
+    match /accountEmailChangeLog/{id} {
       allow read, write: if false;
     }
 

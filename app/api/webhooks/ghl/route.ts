@@ -9,6 +9,7 @@ import { sendCaseStatusEmail } from "@/lib/email/send";
 import { CaseEmailStatus } from "@/lib/email/templates/CaseStatusEmail";
 import { completeBrokerRegistration } from "@/lib/services/broker-registration";
 import { syncBrokerToCentralGHL } from "@/lib/services/broker-ghl-sync";
+import { findBrokerDocByEmail } from "@/lib/services/broker-email";
 import { REFERRAL_COMMISSION } from "@/lib/constants/broker";
 
 // Mismos estados que notifica el cambio manual desde el panel admin
@@ -410,7 +411,8 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "contactEmail requerido" }, { status: 400 });
       }
 
-      const snap = await adminDb.collection("brokers").where("email", "==", email).limit(1).get();
+      const found = await findBrokerDocByEmail(adminDb, email);
+      const snap = { empty: !found, docs: found ? [found] : [] };
 
       if (snap.empty) {
         // Pagó pero todavía no se registró en el Hub — no hay uid al cual
@@ -467,7 +469,8 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: "contactEmail requerido" }, { status: 400 });
       }
 
-      const snap = await adminDb.collection("brokers").where("email", "==", email).limit(1).get();
+      const found = await findBrokerDocByEmail(adminDb, email);
+      const snap = { empty: !found, docs: found ? [found] : [] };
       if (snap.empty) {
         console.warn("Webhook de contrato: no se encontró broker para", email);
         await webhookLogRef.update({ success: false, reason: "broker_not_found", email });

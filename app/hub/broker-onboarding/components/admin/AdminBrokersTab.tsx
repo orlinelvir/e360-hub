@@ -1,9 +1,9 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useRef, useEffect } from "react";
 import {
   Search, Mail, Phone, CheckCircle2, Loader2, Send, X, ShieldCheck,
-  Settings2, KeyRound, Lock, Unlock, AlertTriangle, RefreshCw
+  Settings2, KeyRound, Lock, Unlock, AlertTriangle, RefreshCw, AtSign
 } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
 import { OnboardingStage } from "../../types";
@@ -13,6 +13,7 @@ export interface BrokerItem {
   uid: string;
   displayName: string;
   email: string;
+  previousEmails?: string[];
   phone: string;
   tier: string;
   role: string;
@@ -39,6 +40,8 @@ interface AdminBrokersTabProps {
   brokers: BrokerItem[];
   loading: boolean;
   onRefresh: () => void;
+  /** Solo los administradores completos (permiso manage_account_security) pueden cambiar correos de acceso. */
+  canManageSecurity?: boolean;
 }
 
 const STAGE_LABELS: Record<OnboardingStage, string> = {
@@ -74,7 +77,7 @@ interface BrokerLastLogin {
   country?: string;
 }
 
-export default function AdminBrokersTab({ brokers, loading, onRefresh }: AdminBrokersTabProps) {
+export default function AdminBrokersTab({ brokers, loading, onRefresh, canManageSecurity = true }: AdminBrokersTabProps) {
   const { user } = useAuth();
   const [search, setSearch] = useState<string>("");
   const [pendingUid, setPendingUid] = useState<string | null>(null);
@@ -128,6 +131,9 @@ export default function AdminBrokersTab({ brokers, loading, onRefresh }: AdminBr
   };
 
   const [detailTarget, setDetailTarget] = useState<BrokerItem | null>(null);
+  useEffect(() => {
+    openDetailUidRef.current = detailTarget?.uid ?? null;
+  }, [detailTarget?.uid]);
   const [detailLoading, setDetailLoading] = useState(false);
   const [authStatus, setAuthStatus] = useState<BrokerAuthStatus | null>(null);
   const [lastLogin, setLastLogin] = useState<BrokerLastLogin | null>(null);
@@ -135,6 +141,13 @@ export default function AdminBrokersTab({ brokers, loading, onRefresh }: AdminBr
   const [detailError, setDetailError] = useState("");
   const [detailNotice, setDetailNotice] = useState("");
   const [isSendingReset, setIsSendingReset] = useState(false);
+  // uid del broker cuyo modal está abierto AHORA: las respuestas de peticiones largas
+  // (cambio de correo) lo consultan para no pisar un modal ya cerrado o de otro broker.
+  const openDetailUidRef = useRef<string | null>(null);
+  const [previousEmails, setPreviousEmails] = useState<string[]>([]);
+  const [showEmailForm, setShowEmailForm] = useState(false);
+  const [emailForm, setEmailForm] = useState({ newEmail: "", confirmEmail: "", reason: "" });
+  const [isChangingEmail, setIsChangingEmail] = useState(false);
   const [isTogglingAccount, setIsTogglingAccount] = useState(false);
   const [isVerifyingGhl, setIsVerifyingGhl] = useState(false);
   const [isConfirmingContract, setIsConfirmingContract] = useState(false);
@@ -153,6 +166,7 @@ export default function AdminBrokersTab({ brokers, loading, onRefresh }: AdminBr
       (b) =>
         b.displayName.toLowerCase().includes(q) ||
         b.email.toLowerCase().includes(q) ||
+        (b.previousEmails || []).some((e) => e.toLowerCase().includes(q)) ||
         b.uid.toLowerCase().includes(q) ||
         b.tier.toLowerCase().includes(q)
     );
@@ -257,6 +271,9 @@ export default function AdminBrokersTab({ brokers, loading, onRefresh }: AdminBr
     setAuthStatus(null);
     setLastLogin(null);
     setGhlDetail(null);
+    setPreviousEmails([]);
+    setShowEmailForm(false);
+    setEmailForm({ newEmail: "", confirmEmail: "", reason: "" });
     setDetailLoading(true);
     try {
       if (!user) return;
@@ -268,6 +285,7 @@ export default function AdminBrokersTab({ brokers, loading, onRefresh }: AdminBr
       if (!res.ok) throw new Error(data.error || "Error al cargar el detalle del broker");
       setAuthStatus(data.authStatus);
       setLastLogin(data.lastLogin || null);
+      setPreviousEmails(Array.isArray(data.previousEmails) ? data.previousEmails : []);
       setGhlDetail(data.ghl);
       setGhlForm({
         ghlLocationId: data.ghl?.ghlLocationId || "",
@@ -304,6 +322,72 @@ export default function AdminBrokersTab({ brokers, loading, onRefresh }: AdminBr
       setDetailError(err instanceof Error ? err.message : "Error desconocido");
     } finally {
       setIsSendingReset(false);
+    }
+  };
+
+  const handleChangeLoginEmail = async () => {
+    if (!detailTarget) return;
+    const newEmail = emailForm.newEmail.trim().toLowerCase();
+    const confirmEmail = emailForm.confirmEmail.trim().toLowerCase();
+    setDetailError("");
+    setDetailNotice("");
+
+    if (!newEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
+      setDetailError("Escribe un correo nuevo válido.");
+      return;
+    }
+    if (newEmail !== confirmEmail) {
+      setDetailError("Los dos correos no coinciden. Revisa que no haya un error de escritura: un correo mal escrito deja a la persona sin acceso.");
+      return;
+    }
+    if (newEmail === detailTarget.email.toLowerCase()) {
+      setDetailError("El correo nuevo es igual al actual.");
+      return;
+    }
+    if (!window.confirm(
+      `¿Cambiar el correo de acceso de ${detailTarget.displayName || detailTarget.email}?\n\n` +
+      `De: ${detailTarget.email}\nA: ${newEmail}\n\n` +
+      "Se cerrarán sus sesiones abiertas y se le avisará a los dos correos."
+    )) {
+      return;
+    }
+
+    setIsChangingEmail(true);
+    // El modal puede cerrarse o cambiarse a otro broker mientras la petición está
+    // en curso: las respuestas solo tocan la pantalla si sigue siendo este broker.
+    const targetUid = detailTarget.uid;
+    try {
+      const result = await callOnboardingAction(targetUid, {
+        action: "change_login_email",
+        newEmail,
+        reason: emailForm.reason.trim()
+      });
+      onRefresh();
+      if (openDetailUidRef.current !== targetUid) return;
+
+      setDetailTarget((prev) => (prev && prev.uid === targetUid ? { ...prev, email: result.newEmail } : prev));
+      setPreviousEmails((list) => (list.includes(result.oldEmail) ? list : [...list, result.oldEmail]));
+      setAuthStatus((st) => (st ? { ...st, emailVerified: false } : st));
+      setShowEmailForm(false);
+      setEmailForm({ newEmail: "", confirmEmail: "", reason: "" });
+
+      const failed: string[] = result.notices?.errors || [];
+      const notice = result.repaired
+        ? `Se completó un cambio que había quedado a medias: el correo de acceso ahora es ${result.newEmail}.`
+        : `Correo de acceso cambiado a ${result.newEmail}. ` +
+          (result.sessionsRevoked
+            ? "Sus sesiones abiertas se cerrarán en breve (puede tardar hasta 1 hora)."
+            : "No se pudieron cerrar sus sesiones abiertas: seguirán valiendo hasta que expiren.");
+      setDetailNotice(notice + (result.notices?.oldSent && result.notices?.newSent ? " Se envió un aviso al correo anterior y otro al nuevo." : ""));
+      if (failed.length > 0) {
+        setDetailError(`El cambio se hizo, pero no se pudo enviar algún aviso por correo (${failed.join(" · ")}). Avísale a la persona por otro medio.`);
+      }
+    } catch (err) {
+      if (openDetailUidRef.current === targetUid) {
+        setDetailError(err instanceof Error ? err.message : "Error desconocido");
+      }
+    } finally {
+      setIsChangingEmail(false);
     }
   };
 
@@ -611,10 +695,10 @@ export default function AdminBrokersTab({ brokers, loading, onRefresh }: AdminBr
               ) : (
                 <>
                   {detailError && (
-                    <div className="p-3 bg-red-500/10 border border-red-500/30 rounded-lg text-xs text-red-400">{detailError}</div>
+                    <div role="alert" className="p-3 bg-red-500/10 border border-red-500/30 rounded-lg text-xs text-red-400">{detailError}</div>
                   )}
                   {detailNotice && (
-                    <div className="p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-lg text-xs text-emerald-400">{detailNotice}</div>
+                    <div role="status" className="p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-lg text-xs text-emerald-400">{detailNotice}</div>
                   )}
 
                   {/* Estado de la cuenta / login */}
@@ -665,6 +749,87 @@ export default function AdminBrokersTab({ brokers, loading, onRefresh }: AdminBr
                         <p className="text-[10px] text-gray-500">
                           El reset de contraseña envía un enlace de un solo uso al correo del cliente. Deshabilitar la cuenta bloquea su inicio de sesión de inmediato.
                         </p>
+
+                        {/* Cambiar el correo de inicio de sesión */}
+                        <div className="border-t border-gray-800 pt-3 space-y-2.5">
+                          {previousEmails.length > 0 && (
+                            <p className="text-[10px] text-gray-500">
+                              Correos anteriores: <span className="text-gray-400">{previousEmails.join(", ")}</span>
+                            </p>
+                          )}
+                          {authStatus?.providerIds?.includes("google.com") && !authStatus.providerIds.includes("password") ? (
+                            <p className="text-[10px] text-amber-400/90 flex items-start gap-1.5">
+                              <AlertTriangle size={12} className="shrink-0 mt-0.5" />
+                              Esta cuenta entra solo con Google: su correo de acceso es su cuenta de Google y no se puede cambiar desde aquí.
+                            </p>
+                          ) : !canManageSecurity ? null : !showEmailForm ? (
+                            <button
+                              onClick={() => { setShowEmailForm(true); setDetailError(""); setDetailNotice(""); }}
+                              className="inline-flex items-center gap-1.5 px-3 py-2 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 rounded-lg text-[11px] font-bold transition-colors"
+                            >
+                              <AtSign size={13} />
+                              Cambiar correo de acceso
+                            </button>
+                          ) : (
+                            <form
+                              onSubmit={(e) => { e.preventDefault(); handleChangeLoginEmail(); }}
+                              className="space-y-2 bg-[#0A182D] border border-amber-500/20 rounded-lg p-3"
+                            >
+                              <p className="text-[11px] font-bold text-amber-400">Cambiar correo de acceso</p>
+                              <input
+                                type="email"
+                                aria-label="Correo nuevo"
+                                autoFocus
+                                value={emailForm.newEmail}
+                                onChange={(e) => setEmailForm((f) => ({ ...f, newEmail: e.target.value }))}
+                                placeholder="Correo nuevo"
+                                autoComplete="off"
+                                className="w-full bg-[#05101F] border border-gray-800 rounded-lg px-3 py-2 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-amber-500"
+                              />
+                              <input
+                                type="email"
+                                aria-label="Repite el correo nuevo"
+                                value={emailForm.confirmEmail}
+                                onChange={(e) => setEmailForm((f) => ({ ...f, confirmEmail: e.target.value }))}
+                                onPaste={(e) => e.preventDefault()}
+                                placeholder="Repite el correo nuevo (escríbelo, no lo pegues)"
+                                autoComplete="off"
+                                className="w-full bg-[#05101F] border border-gray-800 rounded-lg px-3 py-2 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-amber-500"
+                              />
+                              <input
+                                type="text"
+                                aria-label="Motivo del cambio (opcional)"
+                                value={emailForm.reason}
+                                onChange={(e) => setEmailForm((f) => ({ ...f, reason: e.target.value }))}
+                                placeholder="Motivo (opcional, queda en la bitácora)"
+                                maxLength={300}
+                                className="w-full bg-[#05101F] border border-gray-800 rounded-lg px-3 py-2 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-amber-500"
+                              />
+                              <p className="text-[10px] text-gray-500 leading-relaxed">
+                                Sus sesiones abiertas se cierran en breve y se avisa al correo anterior y al nuevo. Su contraseña no cambia.
+                                {authStatus?.providerIds?.includes("google.com") && " También entra con Google: ese acceso sigue siendo su cuenta de Google original."}
+                              </p>
+                              <div className="flex gap-2 pt-1">
+                                <button
+                                  type="submit"
+                                  disabled={isChangingEmail}
+                                  className="inline-flex items-center gap-1.5 px-3 py-2 bg-amber-500 hover:bg-amber-400 text-black rounded-lg text-[11px] font-bold transition-colors disabled:opacity-50"
+                                >
+                                  {isChangingEmail ? <Loader2 size={13} className="animate-spin" /> : <AtSign size={13} />}
+                                  Cambiar correo
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => { setShowEmailForm(false); setEmailForm({ newEmail: "", confirmEmail: "", reason: "" }); }}
+                                  disabled={isChangingEmail}
+                                  className="px-3 py-2 text-gray-400 hover:text-white text-[11px] font-bold transition-colors"
+                                >
+                                  Cancelar
+                                </button>
+                              </div>
+                            </form>
+                          )}
+                        </div>
                       </>
                     )}
                   </div>

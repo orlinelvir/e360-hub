@@ -530,7 +530,7 @@ export default function AdminPanelSection() {
             />
           )}
           {activeTab === "metrics" && <AdminMetricsTab metrics={metrics} loading={loadingMetrics} />}
-          {activeTab === "brokers" && <AdminBrokersTab brokers={brokers} loading={loadingBrokers} onRefresh={fetchBrokers} />}
+          {activeTab === "brokers" && <AdminBrokersTab brokers={brokers} loading={loadingBrokers} onRefresh={fetchBrokers} canManageSecurity={isFullAdmin} />}
           {activeTab === "failed_sync" && (
             <AdminFailedSyncTab
               failedLeads={failedLeads}

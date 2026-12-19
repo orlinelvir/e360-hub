@@ -94,14 +94,21 @@ export default function MiPerfilSection({ brokerName }: MiPerfilSectionProps) {
   useEffect(() => {
     if (!user) return;
 
-    getBrokerProfile(user.uid, brokerName, user.email || "").then((data) => {
+    getBrokerProfile(user.uid, brokerName, user.email || "").then(async (data) => {
       // El correo de acceso siempre viene de la sesión real de Firebase Auth, nunca
       // de la copia guardada en Firestore (que puede haber quedado desactualizada por
       // la vieja migración de localStorage). Si difiere, se autocorrige en Firestore
       // también, para que el roster de Admin quede consistente.
-      const correctedEmail = user.email || data.email || "";
-      if (correctedEmail && correctedEmail !== data.email) {
-        updateBrokerProfile(user.uid, { email: correctedEmail });
+      //
+      // Pero antes se refresca la sesión contra Firebase: si un admin acaba de
+      // cambiarle el correo de acceso, el user.email en memoria de esta pestaña
+      // sigue siendo el VIEJO (hasta 1 hora) y "autocorregir" con él deshacería el
+      // cambio en Firestore. Si el refresco falla (sesión cerrada por ese cambio),
+      // no se escribe nada.
+      const freshEmail = await user.reload().then(() => user.email).catch(() => null);
+      const correctedEmail = freshEmail || data.email || "";
+      if (freshEmail && freshEmail !== data.email) {
+        updateBrokerProfile(user.uid, { email: freshEmail });
       }
 
       setProfile((prev) => ({

@@ -1,5 +1,5 @@
 import { render } from "@react-email/components";
-import { getResendClient, EMAIL_FROM, HARD_MONEY_WORK_SCOPE_EMAIL, CREDIT_REPAIR_NEW_APPLICATION_EMAIL, NEW_CASE_SUPPORT_EMAIL } from "./client";
+import { getResendClient, EMAIL_FROM, APP_BASE_URL, HARD_MONEY_WORK_SCOPE_EMAIL, CREDIT_REPAIR_NEW_APPLICATION_EMAIL, NEW_CASE_SUPPORT_EMAIL } from "./client";
 import CaseStatusEmail, { CaseEmailStatus } from "./templates/CaseStatusEmail";
 import CreditRepairStatusEmail, { CreditRepairEmailStatus } from "./templates/CreditRepairStatusEmail";
 import MonitoringInactiveEmail from "./templates/MonitoringInactiveEmail";
@@ -9,6 +9,7 @@ import BrokerNoteEmail from "./templates/BrokerNoteEmail";
 import WelcomeApplicationEmail from "./templates/WelcomeApplicationEmail";
 import BrokerOnboardingEmail from "./templates/BrokerOnboardingEmail";
 import PasswordResetEmail from "./templates/PasswordResetEmail";
+import LoginEmailChangedEmail from "./templates/LoginEmailChangedEmail";
 import MissingApplicationEmail from "./templates/MissingApplicationEmail";
 import HardMoneyWorkScopeEmail from "./templates/HardMoneyWorkScopeEmail";
 import NewCreditRepairApplicationEmail from "./templates/NewCreditRepairApplicationEmail";
@@ -349,6 +350,70 @@ export async function sendPasswordResetEmail(params: PasswordResetEmailParams): 
   if (error) {
     throw new Error(`Resend rechazó el correo de restablecer contraseña: ${error.name} — ${error.message}`);
   }
+}
+
+interface LoginEmailChangedParams {
+  oldEmail: string;
+  newEmail: string;
+  maskedNewEmail: string;
+  brokerName?: string;
+  alsoUsesGoogle?: boolean;
+}
+
+/**
+ * Avisos del cambio de correo de acceso: uno al correo VIEJO (alerta de
+ * seguridad: si no lo pidió nadie de E360, lo ve de inmediato) y otro al NUEVO
+ * (confirma que es suyo y cómo entrar). Cada envío es independiente: el cambio
+ * ya está hecho cuando se llama, así que NO lanza — devuelve qué se pudo y qué
+ * no, para que el admin vea el aviso exacto en pantalla.
+ */
+export async function sendLoginEmailChangedEmails(
+  params: LoginEmailChangedParams
+): Promise<{ oldSent: boolean; newSent: boolean; errors: string[] }> {
+  const resend = getResendClient();
+  if (!resend) {
+    return { oldSent: false, newSent: false, errors: ["Resend no está configurado en el servidor (falta RESEND_API_KEY)."] };
+  }
+
+  const loginUrl = `${APP_BASE_URL}/hub/broker-onboarding`;
+  const errors: string[] = [];
+
+  const sendOne = async (to: string, variant: "old" | "new"): Promise<boolean> => {
+    try {
+      const element = (
+        <LoginEmailChangedEmail
+          variant={variant}
+          brokerName={params.brokerName}
+          maskedNewEmail={params.maskedNewEmail}
+          newEmail={params.newEmail}
+          supportEmail={NEW_CASE_SUPPORT_EMAIL}
+          loginUrl={loginUrl}
+          alsoUsesGoogle={params.alsoUsesGoogle}
+        />
+      );
+      const [html, text] = await Promise.all([render(element), render(element, { plainText: true })]);
+      // resend.emails.send no lanza: devuelve { data, error } (ver sendPasswordResetEmail).
+      const { error } = await resend.emails.send({
+        from: EMAIL_FROM,
+        to,
+        subject: variant === "old" ? "Cambió el correo de acceso a tu cuenta de E360 Hub" : "Tu nuevo correo de acceso a E360 Hub",
+        html,
+        text,
+        tags: [{ name: "type", value: `login_email_changed_${variant}` }],
+      });
+      if (error) {
+        errors.push(`${variant === "old" ? "Correo anterior" : "Correo nuevo"}: ${error.message}`);
+        return false;
+      }
+      return true;
+    } catch (err) {
+      errors.push(`${variant === "old" ? "Correo anterior" : "Correo nuevo"}: ${err instanceof Error ? err.message : "error desconocido"}`);
+      return false;
+    }
+  };
+
+  const [oldSent, newSent] = await Promise.all([sendOne(params.oldEmail, "old"), sendOne(params.newEmail, "new")]);
+  return { oldSent, newSent, errors };
 }
 
 interface MissingApplicationEmailParams {

@@ -46,6 +46,7 @@ export async function GET(request: Request) {
           uid: docSnap.id,
           displayName: data.displayName || data.name || "Broker sin nombre",
           email: data.email || "",
+          previousEmails: Array.isArray(data.previousEmails) ? data.previousEmails : [],
           phone: data.phone || "",
           tier: data.tier || "Junior Broker",
           role: data.role || "broker",

@@ -765,6 +765,15 @@ export const CHANGELOG: ChangelogEntry[] = [
     title: "Restablecer contraseña, ahora en español y con la marca E360",
     description: "Si olvidas tu contraseña, el correo de recuperación ahora llega con el diseño de E360 Hub y en español (antes era un correo genérico en inglés que a veces caía en spam). El enlace te lleva a una pantalla del Hub para crear tu nueva contraseña. Por seguridad, la pantalla de acceso ya no confirma si un correo tiene cuenta: si existe, el correo te llega en pocos minutos.",
     tabHint: "Pantalla de acceso → ¿Olvidaste tu contraseña?"
+  },
+  {
+    id: 82,
+    date: "2026-12-18",
+    audience: "staff",
+    icon: "ShieldCheck",
+    title: "Cambiar el correo de acceso de un broker",
+    description: "Ahora puedes cambiar el correo con el que un broker inicia sesión, sin que pierda sus clientes ni su historial. Se le avisa al correo anterior y al nuevo, se cierran sus sesiones abiertas y queda registro de quién lo hizo. No aplica a cuentas que entran solo con Google. Requiere permisos de administrador.",
+    tabHint: "Torre de Control → Brokers → Control Avanzado del Cliente → Cambiar correo de acceso"
   }
 ];
 
