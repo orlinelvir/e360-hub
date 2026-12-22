@@ -5,6 +5,7 @@
 // Variables: {{broker}}, {{cliente}}, {{ronda}}. Si falta el dato se usa una
 // frase neutra para que el texto siga leyéndose bien.
 import type { OutboundRecipientType } from "@/lib/credit-repair/email-types";
+import { CREDIT_REPAIR_FEE_BUTTON_LABEL, CREDIT_REPAIR_PAYMENT_LINK } from "@/lib/credit-repair/fee";
 
 export interface TemplateVars {
   broker?: string | null;
@@ -22,6 +23,8 @@ export interface EmailTemplate {
   /** Redactada para el propio cliente (cliente directo / el broker es su propio cliente): segunda persona. */
   bodyDirect: string;
   ctaLabel?: string | null;
+  /** Enlace del botón (https). Solo las plantillas que ya traen su enlace correcto (p. ej. el pago del fee). */
+  ctaUrl?: string | null;
 }
 
 const FALLBACKS = {
@@ -94,6 +97,9 @@ Gracias por tu apoyo y por mantener todo al día.`,
 En cuanto se complete, preparamos y te enviamos el reporte de la ronda sin demoras. Si ya hiciste el pago, ignora este mensaje o respóndeme con el comprobante para que lo verifiquemos.
 
 Gracias por mantener todo al día.`,
+    // Ya trae el botón de pago con el enlace correcto: no hay que buscarlo ni pegarlo.
+    ctaLabel: CREDIT_REPAIR_FEE_BUTTON_LABEL,
+    ctaUrl: CREDIT_REPAIR_PAYMENT_LINK,
   },
   {
     key: "monitoring_inactive",
@@ -138,11 +144,12 @@ export function renderTemplate(
   template: EmailTemplate,
   vars: TemplateVars,
   recipientType: OutboundRecipientType
-): { subject: string; bodyText: string; ctaLabel: string | null } {
+): { subject: string; bodyText: string; ctaLabel: string | null; ctaUrl: string | null } {
   const direct = recipientType === "client_direct" || recipientType === "self";
   return {
     subject: applyTemplateVars(template.subject, vars),
     bodyText: applyTemplateVars(direct ? template.bodyDirect : template.body, vars),
     ctaLabel: template.ctaLabel ?? null,
+    ctaUrl: template.ctaUrl ?? null,
   };
 }

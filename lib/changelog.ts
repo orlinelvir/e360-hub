@@ -783,6 +783,15 @@ export const CHANGELOG: ChangelogEntry[] = [
     title: "Directorio de brokers: exportar, marcar quién tiene clientes de crédito y evitar duplicados",
     description: "En el Centro de Rondas, la vista Brokers ahora se puede descargar en CSV (respeta la búsqueda y los filtros). Cada broker lleva una marca que tú defines: «tiene clientes (fuera del Hub)», «sin clientes de crédito» o sin definir, y se puede marcar en bloque. Al dar de alta un cliente directo, el broker se elige de la lista real y se avisa si el cliente ya está admitido por un broker o ya está en el roster, para que no reciba las rondas dos veces.",
     tabHint: "Reparación de Crédito → Centro de Rondas → Brokers"
+  },
+  {
+    id: 84,
+    date: "2026-12-21",
+    audience: "staff",
+    icon: "Mail",
+    title: "Redactor de Correos: botón de pago del fee en un clic y memoria de saludo y destinatario",
+    description: "Al agregar un botón con enlace ahora hay un acceso directo «Botón de pago del fee ($10)» que lo deja listo con el enlace oficial de E360, sin buscarlo ni pegarlo (la plantilla «Recordatorio del fee» ya lo trae puesto). Además, el Redactor recuerda a cada persona a la que ya le escribiste: al volver a agregar su correo en «Para» se rellenan solos el saludo («Hola Héctor») y el tipo de destinatario; en el envío por separado cada dirección recupera su propio nombre. Siempre puedes cambiarlo a mano.",
+    tabHint: "Reparación de Crédito → Centro de Rondas → Redactor de Correos"
   }
 ];
 

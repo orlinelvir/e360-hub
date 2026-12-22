@@ -19,6 +19,7 @@ import {
   Save,
   Plus,
   Link2,
+  CreditCard,
   Check,
   CheckCircle2,
   AlertTriangle,
@@ -61,6 +62,7 @@ import {
   type OutboundEmailRecord,
   type OutboundRecipientType,
 } from "@/lib/credit-repair/email-types";
+import { CREDIT_REPAIR_FEE_BUTTON_LABEL, CREDIT_REPAIR_PAYMENT_LINK } from "@/lib/credit-repair/fee";
 import { uploadEmailAttachment, validateAttachmentFile, tryDeleteUploaded } from "@/lib/storage/email-attachments";
 import ScheduleSendMenu from "./ScheduleSendMenu";
 import { formatScheduleLong } from "./schedule-options";
@@ -84,6 +86,13 @@ const RECIPIENT_TYPE_OPTIONS: { value: OutboundRecipientType; label: string }[] 
   { value: "self", label: "El broker es su propio cliente" },
   { value: "other", label: "Otro" },
 ];
+
+/** Lo que el servidor recuerda de una dirección (GET /api/credit-repair/emails/recipients). */
+interface RecipientMemory {
+  firstName: string;
+  recipientType: OutboundRecipientType;
+  updatedAt: string;
+}
 
 const ATTACHMENT_HINTS = [
   { key: "crc", label: "Documento de Credit Repair Cloud" },
@@ -787,6 +796,13 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
     setDirty(true);
   }, []);
 
+  // ── Memoria de destinatarios (saludo + tipo por dirección, de envíos anteriores) ──
+  // Direcciones ya consultadas, lo que se recordó de ellas y si el usuario ya eligió el tipo a mano.
+  const memoryAskedRef = useRef<Set<string>>(new Set());
+  const memoryCacheRef = useRef<Record<string, RecipientMemory>>({});
+  const typeTouchedRef = useRef(false);
+  const [memoryNote, setMemoryNote] = useState<{ text: string; emails: string[] } | null>(null);
+
   // Cola secuencial: guardados de borrador y envío nunca se pisan entre sí
   // (un autoguardado tardío no puede revertir un correo ya enviado a "borrador").
   const enqueue = useCallback(<T,>(fn: () => Promise<T>): Promise<T> => {
@@ -1254,6 +1270,99 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
     touch();
   };
 
+  // ── Aplicar lo recordado ──
+  // Siempre lee el estado MÁS reciente (latestRef): la respuesta del servidor llega después de que el
+  // usuario pudo seguir escribiendo, y nunca debe pisar lo que él ya puso a mano.
+  const latestRef = useRef({ to, recipientType, greetingOverride, derivedGreeting, greeting, greetingOwner, individualOff, recipientNames });
+  useEffect(() => {
+    latestRef.current = { to, recipientType, greetingOverride, derivedGreeting, greeting, greetingOwner, individualOff, recipientNames };
+  });
+  // Si el correo viene de un caso o de un borrador, el tipo ya lo decidió ese contexto.
+  const contextFixesType = !!(initialDraft || prefill?.recipientType || caseRef);
+
+  const applyRecipientMemory = useCallback(
+    (memory: Record<string, RecipientMemory>) => {
+      const cur = latestRef.current;
+      const known = cur.to.filter((e) => memory[e.toLowerCase()]);
+      if (known.length === 0) return;
+      let changed = false;
+      let note = "";
+
+      if (cur.to.length === 1) {
+        const key = cur.to[0].toLowerCase();
+        const mem = memory[key];
+        const effective = (cur.greetingOverride ?? cur.derivedGreeting).trim();
+        const canFillName = effective === "" || (autoGreetingRef.current !== null && effective === autoGreetingRef.current);
+        if (mem.firstName && canFillName && effective !== mem.firstName) {
+          autoGreetingRef.current = mem.firstName;
+          setGreetingOverride(mem.firstName);
+          changed = true;
+        }
+        // También queda como nombre propio de esa dirección: si luego se agrega a otra persona (envío por
+        // separado), este nombre no se pierde.
+        // Solo si el saludo no lo escribió la persona a mano (si no, ese nombre pisaría su saludo al pasar a envío por separado).
+        if (mem.firstName && (canFillName || effective === mem.firstName)) {
+          setRecipientNames((prev) => (Object.prototype.hasOwnProperty.call(prev, key) ? prev : { ...prev, [key]: mem.firstName }));
+        }
+        if (!typeTouchedRef.current && !contextFixesType && mem.recipientType !== cur.recipientType) {
+          setRecipientType(mem.recipientType);
+          changed = true;
+        }
+        if (changed) {
+          const typeLabel = RECIPIENT_TYPE_OPTIONS.find((o) => o.value === mem.recipientType)?.label ?? "";
+          note = `Recordamos a este destinatario de un envío anterior${mem.firstName ? `: saludo “Hola ${mem.firstName}”` : ""}${typeLabel ? ` · tipo “${typeLabel}”` : ""}.`;
+        }
+      } else if (cur.to.length >= 2 && !cur.individualOff) {
+        // Envío por separado: cada dirección recupera SU nombre (el tipo es uno solo para todo el lote y no se toca).
+        const fills: Record<string, string> = {};
+        for (const email of known) {
+          const key = email.toLowerCase();
+          const mem = memory[key];
+          if (!mem.firstName) continue;
+          if (Object.prototype.hasOwnProperty.call(cur.recipientNames, key)) continue; // ya tiene su nombre
+          if (key === cur.greetingOwner && cur.greeting.trim()) continue; // ya tiene un saludo escrito
+          fills[key] = mem.firstName;
+        }
+        const keys = Object.keys(fills);
+        if (keys.length > 0) {
+          setRecipientNames((prev) => {
+            const next = { ...prev };
+            for (const k of keys) if (!Object.prototype.hasOwnProperty.call(next, k)) next[k] = fills[k];
+            return next;
+          });
+          changed = true;
+          note = `Recordamos el saludo de ${keys.length === 1 ? "1 destinatario" : `${keys.length} destinatarios`} de envíos anteriores.`;
+        }
+      }
+      if (changed) {
+        setMemoryNote({ text: note, emails: known.map((e) => e.toLowerCase()) });
+        touch();
+      }
+    },
+    [contextFixesType, touch]
+  );
+
+  // Al agregar direcciones en Para, consulta lo recordado (una sola vez por dirección) y lo aplica;
+  // lo ya consultado se reaplica de la caché (p. ej. al quitar a la otra persona y quedar una sola).
+  useEffect(() => {
+    if (!user || to.length === 0) return;
+    const fresh = to.map((e) => e.toLowerCase()).filter((e) => !memoryAskedRef.current.has(e));
+    if (fresh.length === 0) {
+      if (Object.keys(memoryCacheRef.current).length > 0) applyRecipientMemory(memoryCacheRef.current);
+      return;
+    }
+    fresh.forEach((e) => memoryAskedRef.current.add(e));
+    void callEmailApi<{ memory: Record<string, RecipientMemory> }>(user, `/api/credit-repair/emails/recipients?emails=${encodeURIComponent(fresh.join(","))}`)
+      .then((res) => {
+        memoryCacheRef.current = { ...memoryCacheRef.current, ...(res.memory ?? {}) };
+        applyRecipientMemory(memoryCacheRef.current);
+      })
+      .catch(() => {
+        // La memoria es solo una ayuda: si falla, se escribe el saludo a mano como siempre.
+        fresh.forEach((e) => memoryAskedRef.current.delete(e));
+      });
+  }, [to, user, applyRecipientMemory]);
+
   // Agrega brokers (del autocompletado o del selector) al campo elegido.
   const addBrokers = (field: BrokerTarget, picked: BrokerDirectoryEntry[]) => {
     const emails = picked.map((b) => b.email).filter(Boolean);
@@ -1290,6 +1399,8 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
   };
 
   const changeRecipientType = (next: OutboundRecipientType) => {
+    typeTouchedRef.current = true;
+    setMemoryNote(null);
     setRecipientType(next);
     setGreetingOverride(null); // el saludo vuelve a seguir al tipo de destinatario
     touch();
@@ -1381,13 +1492,31 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
     if (result.ctaLabel) {
       setShowCta(true);
       setCtaLabel(result.ctaLabel);
+      // Plantillas que ya traen su enlace correcto (p. ej. el pago del fee): no hay que pegarlo.
+      if (result.ctaUrl) setCtaUrl(result.ctaUrl);
+    } else if (ctaUrl.trim() === CREDIT_REPAIR_PAYMENT_LINK) {
+      // El botón de pago del fee no debe quedarse pegado en una plantilla de otro tema.
+      setShowCta(false);
+      setCtaLabel("");
+      setCtaUrl("");
     }
+    touch();
+  };
+
+  // Botón de pago del fee de E360 con el enlace oficial, en un clic (sin buscar el link a mano).
+  const addFeePaymentButton = () => {
+    const current = ctaUrl.trim();
+    if (current && current !== CREDIT_REPAIR_PAYMENT_LINK && !window.confirm("Ya tienes un botón con otro enlace. ¿Reemplazarlo por el botón de pago del fee?")) return;
+    setShowCta(true);
+    setCtaLabel(CREDIT_REPAIR_FEE_BUTTON_LABEL);
+    setCtaUrl(CREDIT_REPAIR_PAYMENT_LINK);
     touch();
   };
 
   const pickTemplate = (template: EmailTemplate) => {
     setTemplatesOpen(false);
-    if (subject.trim() || bodyText.trim()) setDialog({ kind: "template", key: template.key });
+    const replacesOwnButton = !!template.ctaUrl && !!ctaUrl.trim() && ctaUrl.trim() !== template.ctaUrl;
+    if (subject.trim() || bodyText.trim() || replacesOwnButton) setDialog({ kind: "template", key: template.key });
     else applyTemplate(template);
   };
 
@@ -1790,6 +1919,14 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
                     disabled={individual}
                     onChange={(e) => {
                       setGreetingOverride(e.target.value);
+                      // Lo escrito a mano manda: se suelta el nombre recordado de esta dirección y el aviso.
+                      const ownKey = to.length === 1 ? to[0].toLowerCase() : null;
+                      if (ownKey) {
+                        setRecipientNames((prev) =>
+                          Object.prototype.hasOwnProperty.call(prev, ownKey) ? Object.fromEntries(Object.entries(prev).filter(([k]) => k !== ownKey)) : prev
+                        );
+                      }
+                      setMemoryNote(null);
                       touch();
                     }}
                     placeholder={individual ? "Cada destinatario lleva su propio saludo (ver Destinatarios)" : "Primer nombre de quien recibe"}
@@ -1797,6 +1934,12 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
                   />
                 </div>
               </div>
+
+              {memoryNote && memoryNote.emails.some((k) => to.some((e) => e.toLowerCase() === k)) && (
+                <p role="status" className="text-[11px] text-emerald-300/90 flex items-start gap-1.5 -mt-1">
+                  <Check size={12} className="mt-0.5 shrink-0" /> {memoryNote.text}
+                </p>
+              )}
 
               {/* Para / Cc / Cco */}
               <div className="space-y-3">
@@ -2072,9 +2215,19 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
               {/* Botón (CTA) opcional */}
               <div>
                 {!showCta ? (
-                  <button type="button" onClick={() => setShowCta(true)} className="inline-flex items-center gap-1.5 text-[11px] font-bold text-rose-400 hover:text-rose-300">
-                    <Link2 size={12} /> Agregar un botón con enlace
-                  </button>
+                  <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+                    <button type="button" onClick={() => setShowCta(true)} className="inline-flex items-center gap-1.5 text-[11px] font-bold text-rose-400 hover:text-rose-300">
+                      <Link2 size={12} /> Agregar un botón con enlace
+                    </button>
+                    <button
+                      type="button"
+                      onClick={addFeePaymentButton}
+                      title="Agrega el botón “Pagar fee de $10” con el enlace de pago oficial de E360"
+                      className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-400 hover:text-emerald-300"
+                    >
+                      <CreditCard size={12} /> Botón de pago del fee ($10)
+                    </button>
+                  </div>
                 ) : (
                   <div className="bg-[#05101F] border border-gray-800 rounded-xl p-3 space-y-2.5">
                     <div className="flex items-center justify-between">
@@ -2094,6 +2247,19 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
                         Quitar
                       </button>
                     </div>
+                    {ctaUrl.trim() === CREDIT_REPAIR_PAYMENT_LINK ? (
+                      <p className="text-[11px] text-emerald-400 flex items-center gap-1.5">
+                        <Check size={12} /> Enlace de pago oficial de E360 (fee de $10) — ya está listo.
+                      </p>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={addFeePaymentButton}
+                        className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-400 hover:text-emerald-300"
+                      >
+                        <CreditCard size={12} /> Usar el botón de pago del fee ($10)
+                      </button>
+                    )}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <input
                         value={ctaLabel}
@@ -2438,7 +2604,7 @@ export default function EmailComposerModal({ prefill, initialDraft, onClose, onS
                 <>
                   <div>
                     <h4 className="text-sm font-extrabold text-white">¿Reemplazar el contenido?</h4>
-                    <p className="text-xs text-gray-400 mt-1">La plantilla sustituye el asunto y el mensaje que ya escribiste.</p>
+                    <p className="text-xs text-gray-400 mt-1">La plantilla sustituye el asunto y el mensaje que ya escribiste (y el botón con enlace, si la plantilla trae el suyo).</p>
                   </div>
                   <div className="flex gap-2">
                     <button type="button" onClick={() => setDialog(null)} className="flex-1 px-4 py-2.5 bg-[#05101F] hover:bg-gray-800 text-gray-300 border border-gray-800 font-bold rounded-xl text-xs">

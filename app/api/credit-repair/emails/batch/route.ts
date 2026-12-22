@@ -23,6 +23,7 @@ import {
   withSignedAttachmentUrls,
   type LoadedAttachments,
 } from "@/lib/services/outbound-email";
+import { rememberRecipients } from "@/lib/services/outbound-recipient-memory";
 
 // Envío individual: una entrega por destinatario, en serie y con pausa (Resend limita a pocas
 // peticiones por segundo y su batch no admite adjuntos). 25 correos × ~0.6s + descargas.
@@ -237,6 +238,15 @@ export async function POST(request: Request) {
 
     const failed = finalResults.filter((r) => !r.ok).length;
     const allOk = failed === 0;
+
+    // Memoria del Redactor: cada destinatario al que sí salió el correo se recuerda con SU saludo y el tipo.
+    const okEmails = new Set(finalResults.filter((r) => r.ok).map((r) => r.email.toLowerCase()));
+    await rememberRecipients(
+      input.recipients
+        .filter((r) => okEmails.has(r.email.toLowerCase()))
+        .map((r) => ({ email: r.email, firstName: r.firstName, recipientType: input.recipientType })),
+      actor.uid
+    );
 
     if (allOk) {
       // La carpeta/borrador del batch era solo el área de preparación: ya no hace falta. Si ese mismo id

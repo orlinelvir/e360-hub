@@ -15,6 +15,7 @@ import {
   pruneDraftFolder,
   withSignedAttachmentUrls,
 } from "@/lib/services/outbound-email";
+import { rememberRecipients } from "@/lib/services/outbound-recipient-memory";
 
 // Descarga adjuntos de Storage, habla con Resend (hasta ~15 consultas con pausa
 // en GET): necesita más margen que el default.
@@ -184,6 +185,12 @@ export async function POST(request: Request) {
         err
       );
     }
+    // Memoria del Redactor: la próxima vez que se agregue esta dirección, saludo y tipo ya salen rellenos.
+    // El nombre solo se recuerda con UN destinatario (con varios en un solo correo el saludo no es de nadie en particular).
+    await rememberRecipients(
+      done.to.map((email) => ({ email, firstName: done.to.length === 1 ? done.recipientFirstName : "", recipientType: done.recipientType })),
+      done.createdBy
+    );
     // Limpieza de adjuntos huérfanos (quitados con la papelera o subidos y abandonados).
     await pruneDraftFolder(done.createdBy, done.id, done.attachments.map((a) => a.storagePath));
     return NextResponse.json({ success: true, email: await withSignedAttachmentUrls(done) });

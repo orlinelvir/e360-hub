@@ -315,6 +315,12 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Memoria del Redactor de Correos: por dirección, el saludo (primer nombre) y el tipo
+    // de destinatario de la última vez que se le escribió. Solo Admin SDK.
+    match /outboundRecipientMemory/{id} {
+      allow read, write: if false;
+    }
+
     // Bitácora de cambios de correo de acceso de brokers (quién, cuándo, de qué
     // correo a cuál). Solo Admin SDK, desde /api/admin/brokers/onboarding.
     match /accountEmailChangeLog/{id} {

@@ -31,7 +31,9 @@ const CRC_BASE_URL = "https://api.creditrepaircloud.com/api/webapi";
 // cron de rondas y el modal de admisión. Antes vivía copiado a mano en los 3
 // lugares (y quedó desactualizado en los 3 a la vez); con un solo export
 // actualizarlo es un cambio de una línea.
-export const CREDIT_REPAIR_PAYMENT_LINK = "https://link.fastpaydirect.com/payment-link/6acf189f075ea22a20cde58f";
+// (La constante vive en lib/credit-repair/fee.ts para poder importarla también desde el navegador;
+// se re-exporta aquí para que los imports existentes sigan funcionando.)
+export { CREDIT_REPAIR_PAYMENT_LINK } from "@/lib/credit-repair/fee";
 
 const CRC_ERROR_MESSAGES: Record<string, string> = {
   "4401": "Parámetro inválido",
