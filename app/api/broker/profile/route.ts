@@ -29,7 +29,15 @@ export async function GET(request: Request) {
     // pero sin las pestañas visibles — justo el bug reportado.
     const effectiveRole = await resolveUserRole(adminDb, user.uid, user.email);
 
-    return NextResponse.json({ profile: { ...snap.data(), role: effectiveRole } });
+    // La marca de Reparación de Crédito y su auditoría son notas internas del staff.
+    const {
+      creditRepairFlag: _flag,
+      creditRepairFlagUpdatedAt: _flagAt,
+      creditRepairFlagUpdatedBy: _flagBy,
+      ...visibleData
+    } = snap.data() || {};
+    void _flag; void _flagAt; void _flagBy;
+    return NextResponse.json({ profile: { ...visibleData, role: effectiveRole } });
   } catch (error) {
     console.error("Broker profile GET error:", error);
     const message = error instanceof Error ? error.message : "Error desconocido";

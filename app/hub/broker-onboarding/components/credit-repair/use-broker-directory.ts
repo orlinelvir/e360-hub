@@ -6,7 +6,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { User } from "firebase/auth";
-import type { BrokerDirectoryEntry, BrokerDirectoryResponse } from "@/lib/credit-repair/broker-directory-types";
+import type { BrokerDirectoryEntry, BrokerDirectoryResponse, CreditRepairFlag } from "@/lib/credit-repair/broker-directory-types";
 
 const TTL_MS = 2 * 60 * 1000;
 let cache: { uid: string; at: number; brokers: BrokerDirectoryEntry[] } | null = null;
@@ -42,6 +42,13 @@ export function loadBrokerDirectory(user: User, force = false): Promise<BrokerDi
     });
   inflight = { uid: user.uid, promise };
   return promise;
+}
+
+/** Refleja en la caché un cambio de marca ya guardado en el servidor (sin recargar el directorio entero). */
+export function patchCachedBrokerFlag(uids: string[], flag: CreditRepairFlag | null): void {
+  if (!cache) return;
+  const set = new Set(uids);
+  cache = { ...cache, brokers: cache.brokers.map((b) => (set.has(b.uid) ? { ...b, creditRepairFlag: flag } : b)) };
 }
 
 /** Invalida la caché (p. ej. tras enviar un correo, cambia "último contacto"). */

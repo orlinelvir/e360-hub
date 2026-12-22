@@ -1,10 +1,16 @@
 import { NextResponse } from "next/server";
-import { verifyAuthToken, adminDb } from "@/lib/firebase-admin";
+import { verifyAuthToken, adminDb, adminAuth } from "@/lib/firebase-admin";
 import { resolveUserRole, hasPermission, getRoleDefinition } from "@/lib/roles";
 import { VALID_MONITORING_STATUSES } from "@/lib/services/case-status";
 import { sendMonitoringInactiveEmail } from "@/lib/email/send";
 import { createNotification } from "@/lib/services/notification-service";
 import { createRosterClient, listRosterClients, getRosterClient } from "@/lib/services/credit-repair-roster";
+import { findCreditRepairConflicts } from "@/lib/services/credit-repair-conflicts";
+
+// El alta recorre los clientes de todos los brokers para buscar duplicados: dejar margen.
+export const maxDuration = 60;
+
+const FIRESTORE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
 /**
  * Roster de Reparación de Crédito que NO vive bajo un broker (sin broker
@@ -64,10 +70,69 @@ export async function POST(request: Request) {
       }
     }
 
-    const body = await request.json();
-    const { name, email, phone, linkedBrokerId, linkedBrokerName, linkedBrokerEmail } = body;
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return NextResponse.json({ error: "Cuerpo de la solicitud inválido" }, { status: 400 });
+    }
+    const { name, email, phone, linkedBrokerId, linkedBrokerName, linkedBrokerEmail, force } = body;
     if (!name || !email) {
       return NextResponse.json({ error: "name y email son requeridos" }, { status: 400 });
+    }
+    const clientEmail = String(email).trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clientEmail) || clientEmail.length > 254) {
+      return NextResponse.json({ error: "El correo del cliente no es válido" }, { status: 400 });
+    }
+
+    // Broker asociado: si viene un ID, nombre y correo se leen de su perfil (no se
+    // confía en lo que mande el navegador). Sin ID, se aceptan los datos escritos a
+    // mano — para un broker que no está registrado en el Hub.
+    let brokerId: string | undefined;
+    let brokerName: string | undefined = linkedBrokerName ? String(linkedBrokerName).trim() : undefined;
+    let brokerEmail: string | undefined = linkedBrokerEmail ? String(linkedBrokerEmail).trim().toLowerCase() : undefined;
+    if (linkedBrokerId) {
+      brokerId = String(linkedBrokerId).trim();
+      if (!FIRESTORE_ID_RE.test(brokerId)) {
+        return NextResponse.json({ error: "El broker seleccionado no es válido" }, { status: 400 });
+      }
+      const brokerSnap = await adminDb.collection("brokers").doc(brokerId).get();
+      if (!brokerSnap.exists) {
+        return NextResponse.json({ error: "El broker seleccionado ya no existe. Recarga la lista." }, { status: 404 });
+      }
+      const bData = brokerSnap.data() || {};
+      brokerEmail = String(bData.email || "").trim().toLowerCase() || undefined;
+      let resolvedName = String(bData.displayName || bData.name || "").trim();
+      // Igual que el directorio y el Panorama: si el perfil no trae correo o nombre, se
+      // completan desde Firebase Auth (el selector de la pantalla ya los muestra así).
+      if ((!brokerEmail || !resolvedName) && adminAuth) {
+        try {
+          const authUser = await adminAuth.getUser(brokerId);
+          if (!brokerEmail) brokerEmail = String(authUser.email || "").trim().toLowerCase() || undefined;
+          if (!resolvedName) resolvedName = String(authUser.displayName || "").trim();
+        } catch {
+          // El usuario tampoco existe en Auth: queda lo que haya.
+        }
+      }
+      brokerName = resolvedName || brokerEmail || undefined;
+    }
+
+    // El broker es su propio cliente (perfil interno): no es "un cliente más del broker",
+    // así que ni choca con su marca "sin clientes" ni se la cambia.
+    const isSelfClient = Boolean(brokerEmail) && brokerEmail === clientEmail;
+
+    // Un cliente que ya está admitido por un broker (o ya en el roster) recibiría
+    // las rondas por dos caminos. Se avisa; el staff puede confirmar y crearlo igual.
+    // Con force=true el staff ya confirmó: no se repite el barrido (que es lo costoso).
+    if (force !== true) {
+      const conflicts = await findCreditRepairConflicts(adminDb, {
+        clientEmail,
+        linkedBrokerId: isSelfClient ? undefined : brokerId
+      });
+      if (conflicts.length > 0) {
+        return NextResponse.json(
+          { error: "Este cliente podría estar duplicado.", code: "conflict", conflicts },
+          { status: 409 }
+        );
+      }
     }
 
     const actingStaffSnap = await adminDb.collection("brokers").doc(user.uid).get();
@@ -75,14 +140,34 @@ export async function POST(request: Request) {
 
     const id = await createRosterClient({
       name: String(name).trim(),
-      email: String(email).trim().toLowerCase(),
+      email: clientEmail,
       phone: phone ? String(phone).trim() : undefined,
-      linkedBrokerId: linkedBrokerId || undefined,
-      linkedBrokerName: linkedBrokerName || undefined,
-      linkedBrokerEmail: linkedBrokerEmail || undefined,
+      linkedBrokerId: brokerId,
+      linkedBrokerName: brokerName,
+      linkedBrokerEmail: brokerEmail,
       createdByUid: user.uid,
       createdByName: actingStaffName
     });
+
+    // Un broker con un cliente de crédito en el roster ya "tiene clientes": si no
+    // estaba marcado (o estaba marcado "sin clientes" y el staff confirmó), se corrige.
+    // Es de mejor esfuerzo: el cliente ya quedó creado y un fallo aquí no debe hacer
+    // que el staff reintente el alta (duplicaría el cliente).
+    if (brokerId && !isSelfClient) {
+      try {
+        const brokerRef = adminDb.collection("brokers").doc(brokerId);
+        const flag = (await brokerRef.get()).data()?.creditRepairFlag;
+        if (flag !== "has_clients") {
+          await brokerRef.update({
+            creditRepairFlag: "has_clients",
+            creditRepairFlagUpdatedAt: new Date().toISOString(),
+            creditRepairFlagUpdatedBy: user.uid
+          });
+        }
+      } catch (markErr) {
+        console.error(`Roster: no se pudo marcar al broker ${brokerId} como "tiene clientes":`, markErr);
+      }
+    }
 
     return NextResponse.json({ success: true, id });
   } catch (error) {

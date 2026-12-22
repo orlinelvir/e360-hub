@@ -9,6 +9,7 @@ import {
   Check,
   Clock,
   Copy,
+  Download,
   Mail,
   Phone,
   PenSquare,
@@ -18,9 +19,11 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/components/AuthProvider";
 import { MAX_BATCH_RECIPIENTS } from "@/lib/credit-repair/email-types";
-import type { BrokerDirectoryEntry } from "@/lib/credit-repair/broker-directory-types";
+import type { BrokerDirectoryEntry, CreditRepairFlag } from "@/lib/credit-repair/broker-directory-types";
+import { CREDIT_STATE_LABEL, deriveBrokerCreditState, type BrokerCreditState } from "@/lib/credit-repair/broker-credit-state";
+import { brokersCsvFilename, buildBrokersCsv } from "@/lib/credit-repair/broker-csv";
 import { BROKER_SORT_OPTIONS, formatLastContact, searchAndSortBrokers, type BrokerSortKey } from "./broker-search";
-import { useBrokerDirectory } from "./use-broker-directory";
+import { patchCachedBrokerFlag, useBrokerDirectory } from "./use-broker-directory";
 import type { OverviewCase, OverviewResponse } from "./overview-types";
 
 const PAGE_SIZE = 40;
@@ -30,6 +33,27 @@ const DAY_MS = 86_400_000;
 type SortKey = BrokerSortKey | "overdue";
 type QuickFilter = "all" | "credit" | "never";
 type RoleFilter = "all" | "broker" | "team";
+type CreditFilter = "all" | BrokerCreditState;
+
+// Por solicitud el servidor acepta hasta 200 brokers.
+const FLAG_CHUNK = 200;
+
+const CREDIT_FILTERS: [CreditFilter, string][] = [
+  ["all", "Todos"],
+  ["has", "Tiene clientes"],
+  ["none", "Sin clientes"],
+  ["undefined", "Sin definir"],
+  ["contradiction", "Contradicción"]
+];
+
+const FLAG_SELECT_VALUE = (f: CreditRepairFlag | null) => f ?? "";
+
+const STATE_BADGE_CLASS: Record<BrokerCreditState, string> = {
+  has: "bg-emerald-500/10 border-emerald-500/30 text-emerald-300",
+  none: "bg-gray-500/10 border-gray-500/30 text-gray-300",
+  contradiction: "bg-amber-500/15 border-amber-500/40 text-amber-300",
+  undefined: "bg-transparent border-gray-700 text-gray-500"
+};
 
 const OVERDUE_SORT = { key: "overdue" as const, label: "Más rondas atrasadas", hint: "Con más rondas atrasadas o por vencer primero (con búsqueda manda la relevancia)" };
 
@@ -140,12 +164,30 @@ interface BrokerDirectoryProps {
 
 export default function BrokerDirectory({ refreshKey = 0, onCompose }: BrokerDirectoryProps) {
   const { user } = useAuth();
-  const { brokers, loading, error, reload } = useBrokerDirectory(user);
+  const { brokers: loadedBrokers, loading, error, reload } = useBrokerDirectory(user);
+
+  // Cambios de marca ya guardados: se muestran al instante sobre la lista cargada. Ligados a
+  // ESA lista (si se recarga, manda lo que diga el servidor).
+  const [flagState, setFlagState] = useState<{ source: BrokerDirectoryEntry[]; map: Map<string, CreditRepairFlag | null> }>(() => ({
+    source: loadedBrokers,
+    map: new Map()
+  }));
+  const brokers = useMemo(() => {
+    if (flagState.source !== loadedBrokers || flagState.map.size === 0) return loadedBrokers;
+    return loadedBrokers.map((b) => (flagState.map.has(b.uid) ? { ...b, creditRepairFlag: flagState.map.get(b.uid) ?? null } : b));
+  }, [loadedBrokers, flagState]);
+  const loadedRef = useRef(loadedBrokers);
+  useEffect(() => {
+    loadedRef.current = loadedBrokers;
+  });
+  const [savingFlag, setSavingFlag] = useState<string | "bulk" | null>(null);
+  const [flagNotice, setFlagNotice] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
 
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<SortKey>("name");
   const [quick, setQuick] = useState<QuickFilter>("all");
   const [roleFilter, setRoleFilter] = useState<RoleFilter>("all");
+  const [creditFilter, setCreditFilter] = useState<CreditFilter>("all");
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [limitState, setLimitState] = useState<{ sig: string; n: number }>({ sig: "", n: PAGE_SIZE });
   const [copiedUid, setCopiedUid] = useState<string | null>(null);
@@ -219,6 +261,7 @@ export default function BrokerDirectory({ refreshKey = 0, onCompose }: BrokerDir
       if (roleFilter === "team" && b.role === "broker") return false;
       if (quick === "credit" && b.creditRepairClients <= 0) return false;
       if (quick === "never" && b.lastEmailedAt) return false;
+      if (creditFilter !== "all" && deriveBrokerCreditState(b) !== creditFilter) return false;
       return true;
     });
     if (sort !== "overdue") return searchAndSortBrokers(pool, query, sort);
@@ -228,9 +271,9 @@ export default function BrokerDirectory({ refreshKey = 0, onCompose }: BrokerDir
       .map((b, i) => ({ b, i, c: countsFor(stats, b) }))
       .sort((x, y) => y.c.late - x.c.late || y.c.soon - x.c.soon || x.i - y.i)
       .map((x) => x.b);
-  }, [brokers, query, sort, quick, roleFilter, stats]);
+  }, [brokers, query, sort, quick, roleFilter, creditFilter, stats]);
 
-  const sig = `${query}|${sort}|${quick}|${roleFilter}`;
+  const sig = `${query}|${sort}|${quick}|${roleFilter}|${creditFilter}`;
   const limit = limitState.sig === sig ? limitState.n : PAGE_SIZE;
   const visible = results.slice(0, limit);
 
@@ -269,7 +312,82 @@ export default function BrokerDirectory({ refreshKey = 0, onCompose }: BrokerDir
     copyTimer.current = setTimeout(() => setCopiedUid(null), 1800);
   };
 
-  const filtersActive = quick !== "all" || roleFilter !== "all" || query.trim() !== "";
+  /** Guarda la marca en el servidor (por tandas) y la refleja en pantalla y en la caché. */
+  const applyFlag = async (targets: BrokerDirectoryEntry[], flag: CreditRepairFlag | null, savingKey: string | "bulk") => {
+    if (!user || targets.length === 0) return;
+    setSavingFlag(savingKey);
+    setFlagNotice(null);
+    const done: string[] = [];
+    try {
+      const token = await user.getIdToken();
+      for (let i = 0; i < targets.length; i += FLAG_CHUNK) {
+        const chunk = targets.slice(i, i + FLAG_CHUNK).map((b) => b.uid);
+        const res = await fetch("/api/credit-repair/brokers", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ uids: chunk, flag })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `No se pudo guardar la marca (${res.status}).`);
+        done.push(...chunk);
+      }
+      setFlagNotice({ tone: "ok", text: `Marca guardada en ${done.length} broker${done.length === 1 ? "" : "s"}.` });
+    } catch (err) {
+      const text = err instanceof Error ? err.message : "No se pudo guardar la marca.";
+      setFlagNotice({
+        tone: "error",
+        text: done.length > 0 ? `${text} Se alcanzaron a guardar ${done.length} de ${targets.length}.` : text
+      });
+    } finally {
+      if (done.length > 0) {
+        patchCachedBrokerFlag(done, flag);
+        setFlagState((prev) => {
+          // La lista vigente AHORA (no la de cuando empezó el guardado): si llegó una recarga
+          // mientras tanto, el cambio se aplica sobre ella.
+          const current = loadedRef.current;
+          const map = new Map(prev.source === current ? prev.map : []);
+          for (const uid of done) map.set(uid, flag);
+          return { source: current, map };
+        });
+      }
+      setSavingFlag(null);
+    }
+  };
+
+  const handleBulkFlag = (value: string) => {
+    if (!value) return;
+    const flag: CreditRepairFlag | null = value === "clear" ? null : (value as CreditRepairFlag);
+    // "Sin clientes" no se aplica a quien ya tiene clientes admitidos: la marca sería falsa.
+    const eligible = flag === "no_clients" ? results.filter((b) => b.creditRepairClients <= 0) : results;
+    const skipped = results.length - eligible.length;
+    if (eligible.length === 0) {
+      setFlagNotice({ tone: "error", text: "Ningún broker de la lista puede recibir esa marca." });
+      return;
+    }
+    const label = flag === "has_clients" ? "«Tiene clientes (fuera del Hub)»" : flag === "no_clients" ? "«Sin clientes de crédito»" : "«Sin definir»";
+    const ok = window.confirm(
+      `¿Marcar a ${eligible.length} broker${eligible.length === 1 ? "" : "s"} como ${label}?` +
+        (filtersActive ? "\n\n(Son los de la lista filtrada, no solo los 40 que se muestran.)" : "\n\n(Son TODOS los brokers de la lista, no solo los 40 que se muestran.)") +
+        (flag === null ? "\n\nEsto borra la marca que tengan ahora." : "\n\nSi alguno ya tenía otra marca, se reemplaza.") +
+        (skipped > 0 ? `\n\n${skipped} se omiten porque ya tienen clientes de crédito admitidos en el Hub.` : "") +
+        "\n\nPuedes cambiarlo después, uno por uno o en bloque."
+    );
+    if (ok) void applyFlag(eligible, flag, "bulk");
+  };
+
+  const handleExport = () => {
+    const blob = new Blob([buildBrokersCsv(results)], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = brokersCsvFilename();
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const filtersActive = quick !== "all" || roleFilter !== "all" || creditFilter !== "all" || query.trim() !== "";
   const firstLoad = brokers.length === 0 && !error && (loading || !sawLoading);
 
   return (
@@ -286,14 +404,25 @@ export default function BrokerDirectory({ refreshKey = 0, onCompose }: BrokerDir
                 : `${brokers.length} broker${brokers.length === 1 ? "" : "s"}`}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void reload()}
-          disabled={loading}
-          className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-gray-800 bg-[#0A182D] text-gray-300 hover:text-white text-xs font-bold transition-colors disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/60"
-        >
-          <RefreshCw size={13} className={loading ? "animate-spin" : ""} /> Recargar
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleExport}
+            disabled={results.length === 0}
+            title={filtersActive ? "Descarga solo los brokers que coinciden con la búsqueda y los filtros" : "Descarga todos los brokers"}
+            className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-gray-800 bg-[#0A182D] text-gray-300 hover:text-white text-xs font-bold transition-colors disabled:opacity-40 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/60"
+          >
+            <Download size={13} /> Exportar CSV ({results.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => void reload()}
+            disabled={loading}
+            className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-gray-800 bg-[#0A182D] text-gray-300 hover:text-white text-xs font-bold transition-colors disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/60"
+          >
+            <RefreshCw size={13} className={loading ? "animate-spin" : ""} /> Recargar
+          </button>
+        </div>
       </div>
 
       {/* Búsqueda + orden */}
@@ -356,10 +485,18 @@ export default function BrokerDirectory({ refreshKey = 0, onCompose }: BrokerDir
         <div role="group" aria-label="Filtrar por actividad" className="flex flex-wrap gap-1.5">
           {([
             ["all", "Todos"],
-            ["credit", "Con clientes de crédito"],
+            ["credit", "Con clientes en el Hub"],
             ["never", "Sin contactar nunca"]
           ] as [QuickFilter, string][]).map(([id, label]) => (
             <button key={id} type="button" aria-pressed={quick === id} onClick={() => setQuick(id)} className={chipClass(quick === id)}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <div role="group" aria-label="Filtrar por Reparación de Crédito" className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[10px] font-extrabold uppercase tracking-wide text-gray-500">Crédito</span>
+          {CREDIT_FILTERS.map(([id, label]) => (
+            <button key={id} type="button" aria-pressed={creditFilter === id} onClick={() => setCreditFilter(id)} className={chipClass(creditFilter === id)}>
               {label}
             </button>
           ))}
@@ -375,6 +512,40 @@ export default function BrokerDirectory({ refreshKey = 0, onCompose }: BrokerDir
             </button>
           ))}
         </div>
+      </div>
+
+      {/* Marcar en bloque lo que se ve filtrado */}
+      <div className="flex flex-wrap items-center gap-2 text-xs text-gray-400">
+        <label htmlFor="broker-dir-bulk-flag" className="font-bold">
+          Marcar los {results.length} de la lista filtrada como:
+        </label>
+        <select
+          id="broker-dir-bulk-flag"
+          value=""
+          disabled={results.length === 0}
+          aria-disabled={savingFlag !== null}
+          onChange={(e) => {
+            if (savingFlag === null) handleBulkFlag(e.target.value);
+          }}
+          className="bg-[#0A182D] border border-gray-800 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-rose-500/50 disabled:opacity-50"
+        >
+          <option value="">Elegir marca…</option>
+          <option value="has_clients">Tiene clientes (fuera del Hub)</option>
+          <option value="no_clients">Sin clientes de crédito</option>
+          <option value="clear">Sin definir (quitar marca)</option>
+        </select>
+        {savingFlag === "bulk" && <span className="text-gray-500">Guardando…</span>}
+      </div>
+      <div role={flagNotice?.tone === "error" ? "alert" : "status"} aria-live="polite">
+        {flagNotice && (
+          <div
+            className={`p-3 rounded-xl border text-xs ${
+              flagNotice.tone === "error" ? "border-red-500/40 bg-red-500/10 text-red-300" : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+            }`}
+          >
+            {flagNotice.text}
+          </div>
+        )}
       </div>
 
       {/* Error */}
@@ -415,6 +586,7 @@ export default function BrokerDirectory({ refreshKey = 0, onCompose }: BrokerDir
                     setQuery("");
                     setQuick("all");
                     setRoleFilter("all");
+                    setCreditFilter("all");
                   }}
                   className="px-3 py-1.5 rounded-lg border border-rose-500/40 text-rose-300 hover:bg-rose-500/10 font-bold focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/60"
                 >
@@ -431,6 +603,7 @@ export default function BrokerDirectory({ refreshKey = 0, onCompose }: BrokerDir
             const counts = countsFor(stats, b);
             const noEmail = !b.email;
             const blocked = !isSel && atCap;
+            const creditState = deriveBrokerCreditState(b);
             return (
               <li
                 key={b.uid}
@@ -517,6 +690,35 @@ export default function BrokerDirectory({ refreshKey = 0, onCompose }: BrokerDir
                   <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-0.5 text-[11px] text-gray-500">
                     <span>
                       {b.creditRepairClients} cliente{b.creditRepairClients === 1 ? "" : "s"} de crédito
+                    </span>
+                    <span
+                      title={
+                        creditState === "contradiction"
+                          ? "Está marcado «Sin clientes de crédito» pero tiene clientes admitidos en el Hub. Corrige la marca."
+                          : undefined
+                      }
+                      className={`px-2 py-0.5 rounded-full border text-[10px] font-extrabold uppercase ${STATE_BADGE_CLASS[creditState]}`}
+                    >
+                      {CREDIT_STATE_LABEL[creditState]}
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <label htmlFor={`flag-${b.uid}`} className="sr-only">
+                        Marca de Reparación de Crédito para {b.name}
+                      </label>
+                      <select
+                        id={`flag-${b.uid}`}
+                        value={FLAG_SELECT_VALUE(b.creditRepairFlag)}
+                        aria-disabled={savingFlag !== null}
+                        onChange={(e) => {
+                          if (savingFlag === null) void applyFlag([b], (e.target.value || null) as CreditRepairFlag | null, b.uid);
+                        }}
+                        className="bg-[#05101F] border border-gray-800 rounded-md px-1.5 py-0.5 text-[11px] text-gray-300 focus:outline-none focus:border-rose-500/50 disabled:opacity-50"
+                      >
+                        <option value="">Marca: sin definir</option>
+                        <option value="has_clients">Marca: tiene clientes (fuera del Hub)</option>
+                        <option value="no_clients">Marca: sin clientes de crédito</option>
+                      </select>
+                      {savingFlag === b.uid && <span className="text-gray-500">Guardando…</span>}
                     </span>
                     <span>
                       Último contacto: {formatLastContact(b.lastEmailedAt)}

@@ -1,8 +1,14 @@
 import { NextResponse } from "next/server";
+import { FieldValue } from "firebase-admin/firestore";
 import { adminDb, adminAuth } from "@/lib/firebase-admin";
 import { resolvePipelineCluster } from "@/lib/service-routing";
 import { authorizeEmailRequest, outboundEmailsCollection } from "@/lib/services/outbound-email";
-import type { BrokerDirectoryEntry, BrokerDirectoryResponse } from "@/lib/credit-repair/broker-directory-types";
+import {
+  CREDIT_REPAIR_FLAGS,
+  type BrokerDirectoryEntry,
+  type BrokerDirectoryResponse,
+  type CreditRepairFlag
+} from "@/lib/credit-repair/broker-directory-types";
 
 // Nunca se cachea: el directorio debe reflejar el estado real.
 export const dynamic = "force-dynamic";
@@ -143,7 +149,20 @@ export async function GET(request: Request) {
   }
 
   try {
-    const [brokersSnap, { history, truncated: historyTruncated }] = await Promise.all([db.collection("brokers").get(), loadEmailHistory()]);
+    const [brokersSnap, { history, truncated: historyTruncated }, rosterSnap] = await Promise.all([
+      db.collection("brokers").get(),
+      loadEmailHistory(),
+      // Clientes del roster (Centro de Rondas) ligados a un broker: cuentan igual que los admitidos.
+      db.collection("creditRepairClients").select("linkedBrokerId").get().catch((err) => {
+        console.error("Credit-repair brokers: no se pudo leer el roster:", err);
+        return null;
+      })
+    ]);
+    const rosterByBroker = new Map<string, number>();
+    for (const r of rosterSnap?.docs ?? []) {
+      const id = str(r.data().linkedBrokerId);
+      if (id) rosterByBroker.set(id, (rosterByBroker.get(id) ?? 0) + 1);
+    }
 
     const entries: BrokerDirectoryEntry[] = [];
     // Los que no tienen correo se completan luego desde Firebase Auth
@@ -168,6 +187,7 @@ export async function GET(request: Request) {
         role: str(d.role) || "broker",
         createdAt: toIsoOrNull(d.createdAt),
         creditRepairClients: 0,
+        creditRepairFlag: CREDIT_REPAIR_FLAGS.includes(d.creditRepairFlag) ? (d.creditRepairFlag as CreditRepairFlag) : null,
         lastEmailedAt: hist && hist.lastMs > 0 ? new Date(hist.lastMs).toISOString() : null,
         emailsSent: hist ? hist.count : 0
       };
@@ -179,7 +199,7 @@ export async function GET(request: Request) {
     await Promise.all([
       mapWithConcurrency(refs, CLIENTS_CONCURRENCY, async ({ entry, ref }) => {
         try {
-          entry.creditRepairClients = await countCreditRepairClients(ref);
+          entry.creditRepairClients = (await countCreditRepairClients(ref)) + (rosterByBroker.get(entry.uid) ?? 0);
         } catch (err) {
           console.error(`Credit-repair brokers: no se pudieron contar los clientes de ${entry.uid}:`, err);
         }
@@ -217,6 +237,74 @@ export async function GET(request: Request) {
     return NextResponse.json(body);
   } catch (error) {
     console.error("Credit-repair brokers GET error:", error);
+    const message = error instanceof Error ? error.message : "Error desconocido";
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
+}
+
+// Tope por solicitud: la selección masiva de la pantalla nunca pasa de aquí.
+const MAX_FLAG_UIDS = 200;
+
+/**
+ * Fija (o quita) la marca manual "tiene / no tiene clientes de Reparación de
+ * Crédito" de uno o varios brokers. Body: { uids: string[], flag: "has_clients" |
+ * "no_clients" | null } (null = volver a "sin definir"). La marca solo la escribe
+ * el staff por aquí (firestore.rules la protege del lado del cliente).
+ */
+export async function PATCH(request: Request) {
+  const auth = await authorizeEmailRequest(request, "edit_cases");
+  if (!auth.ok) return auth.response;
+  const db = adminDb;
+  if (!db) {
+    return NextResponse.json({ error: "Servidor no configurado" }, { status: 500 });
+  }
+
+  let body: { uids?: unknown; flag?: unknown };
+  try {
+    const parsed = await request.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
+    body = parsed;
+  } catch {
+    return NextResponse.json({ error: "Cuerpo de la solicitud inválido" }, { status: 400 });
+  }
+
+  const flag = body.flag;
+  if (flag !== null && !(typeof flag === "string" && (CREDIT_REPAIR_FLAGS as readonly string[]).includes(flag))) {
+    return NextResponse.json({ error: "La marca debe ser has_clients, no_clients o null" }, { status: 400 });
+  }
+  if (!Array.isArray(body.uids) || body.uids.length === 0) {
+    return NextResponse.json({ error: "Falta al menos un broker" }, { status: 400 });
+  }
+  if (body.uids.length > MAX_FLAG_UIDS) {
+    return NextResponse.json({ error: `Máximo ${MAX_FLAG_UIDS} brokers por solicitud` }, { status: 400 });
+  }
+  const uids = Array.from(new Set(body.uids.map((u) => (typeof u === "string" ? u.trim() : "")))).filter(Boolean);
+  // Un uid con "/" apuntaría a otra ruta de Firestore.
+  if (uids.length === 0 || uids.some((u) => !/^[A-Za-z0-9_-]{1,128}$/.test(u))) {
+    return NextResponse.json({ error: "Identificadores de broker inválidos" }, { status: 400 });
+  }
+
+  try {
+    const refs = uids.map((uid) => db.collection("brokers").doc(uid));
+    const snaps = await db.getAll(...refs);
+    const missing = snaps.filter((snap) => !snap.exists).map((snap) => snap.id);
+    if (missing.length > 0) {
+      return NextResponse.json({ error: `No se encontraron ${missing.length} broker(es). Recarga la lista e inténtalo de nuevo.` }, { status: 404 });
+    }
+
+    const now = new Date().toISOString();
+    const batch = db.batch();
+    for (const ref of refs) {
+      batch.update(ref, {
+        creditRepairFlag: flag === null ? FieldValue.delete() : flag,
+        creditRepairFlagUpdatedAt: now,
+        creditRepairFlagUpdatedBy: auth.actor.uid
+      });
+    }
+    await batch.commit();
+    return NextResponse.json({ success: true, updated: uids.length, flag });
+  } catch (error) {
+    console.error("Credit-repair brokers PATCH error:", error);
     const message = error instanceof Error ? error.message : "Error desconocido";
     return NextResponse.json({ error: message }, { status: 500 });
   }

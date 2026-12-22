@@ -24,7 +24,7 @@ service cloud.firestore {
     // campos vía cliente — el guardado real de perfil pasa por /api/broker/profile
     // (Admin SDK), que ignora estas reglas.
     function protectedBrokerFields() {
-      return ['role', 'tier', 'packagePaid', 'referralEarnings', 'referredByUid', 'onboardingStage', 'ghlConnected', 'totalVolumeProcessed', 'totalCommissionsPaid', 'brokerId', 'brokerSequence', 'firstSaleAt', 'contractSignedAt', 'contractSignedMethod', 'bestQuizScore', 'quizPassed', 'quizPassedAt', 'businessCreditIntakeToken', 'businessCreditLogoPath', 'contractType', 'hourlyRateUSD', 'weeklyHoursExpected', 'contractNotes', 'previousEmails', 'emailChangedAt', 'emailChangedBy'];
+      return ['role', 'tier', 'packagePaid', 'referralEarnings', 'referredByUid', 'onboardingStage', 'ghlConnected', 'totalVolumeProcessed', 'totalCommissionsPaid', 'brokerId', 'brokerSequence', 'firstSaleAt', 'contractSignedAt', 'contractSignedMethod', 'bestQuizScore', 'quizPassed', 'quizPassedAt', 'businessCreditIntakeToken', 'businessCreditLogoPath', 'contractType', 'hourlyRateUSD', 'weeklyHoursExpected', 'contractNotes', 'previousEmails', 'emailChangedAt', 'emailChangedBy', 'creditRepairFlag', 'creditRepairFlagUpdatedAt', 'creditRepairFlagUpdatedBy'];
     }
 
     // 0. Reglas para la colección de BROKERS & E360 Hub
@@ -44,7 +44,10 @@ service cloud.firestore {
           && !('brokerSequence' in request.resource.data)
           && !('previousEmails' in request.resource.data)
           && !('emailChangedAt' in request.resource.data)
-          && !('emailChangedBy' in request.resource.data))
+          && !('emailChangedBy' in request.resource.data)
+          && !('creditRepairFlag' in request.resource.data)
+          && !('creditRepairFlagUpdatedAt' in request.resource.data)
+          && !('creditRepairFlagUpdatedBy' in request.resource.data))
         || (isAuthenticated() && getRole() == 'admin');
 
       allow update: if (isOwner(userId)

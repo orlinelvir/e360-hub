@@ -774,6 +774,15 @@ export const CHANGELOG: ChangelogEntry[] = [
     title: "Cambiar el correo de acceso de un broker",
     description: "Ahora puedes cambiar el correo con el que un broker inicia sesión, sin que pierda sus clientes ni su historial. Se le avisa al correo anterior y al nuevo, se cierran sus sesiones abiertas y queda registro de quién lo hizo. No aplica a cuentas que entran solo con Google. Requiere permisos de administrador.",
     tabHint: "Torre de Control → Brokers → Control Avanzado del Cliente → Cambiar correo de acceso"
+  },
+  {
+    id: 83,
+    date: "2026-12-21",
+    audience: "staff",
+    icon: "Users",
+    title: "Directorio de brokers: exportar, marcar quién tiene clientes de crédito y evitar duplicados",
+    description: "En el Centro de Rondas, la vista Brokers ahora se puede descargar en CSV (respeta la búsqueda y los filtros). Cada broker lleva una marca que tú defines: «tiene clientes (fuera del Hub)», «sin clientes de crédito» o sin definir, y se puede marcar en bloque. Al dar de alta un cliente directo, el broker se elige de la lista real y se avisa si el cliente ya está admitido por un broker o ya está en el roster, para que no reciba las rondas dos veces.",
+    tabHint: "Reparación de Crédito → Centro de Rondas → Brokers"
   }
 ];
 

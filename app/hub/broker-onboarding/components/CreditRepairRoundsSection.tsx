@@ -34,7 +34,10 @@ import type { OverviewCase } from "./credit-repair/overview-types";
 import EmailComposerModal, { callEmailApi, type ComposerPrefill } from "./credit-repair/EmailComposerModal";
 import EmailOutbox from "./credit-repair/EmailOutbox";
 import BrokerDirectory from "./credit-repair/BrokerDirectory";
-import { invalidateBrokerDirectory } from "./credit-repair/use-broker-directory";
+import { invalidateBrokerDirectory, patchCachedBrokerFlag, useBrokerDirectory } from "./credit-repair/use-broker-directory";
+import { searchAndSortBrokers } from "./credit-repair/broker-search";
+import { CREDIT_FLAG_LABEL } from "@/lib/credit-repair/broker-credit-state";
+import type { BrokerDirectoryEntry } from "@/lib/credit-repair/broker-directory-types";
 import { readPdfFile, looksScanned, pdfPagesToImages, compressImageFile, blobToBase64 } from "./credit-report/pdf-reader";
 
 // Debe coincidir con MAX_IMAGES del lado del servidor
@@ -686,18 +689,47 @@ function MonitoringStatusModal({ caseItem, onClose, onUpdated }: { caseItem: Uni
 // Alta rápida de cliente directo (sin broker / roster)
 // ==================================================
 
+interface RosterConflict {
+  kind: "admitted" | "roster" | "broker_flag";
+  message: string;
+}
+
 function AddRosterClientModal({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
   const { user } = useAuth();
+  // El directorio es una carga pesada (lee los clientes de todos los brokers): solo se pide
+  // cuando el staff empieza a buscar un broker, no por abrir el alta.
+  const [loadBrokers, setLoadBrokers] = useState(false);
+  const { brokers, loading: brokersLoading, error: brokersError, reload: reloadBrokers } = useBrokerDirectory(user, loadBrokers);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
+  // Broker asociado: se elige de la lista real (así nunca hay errores de tipeo en el correo al que
+  // se le escribe). "Escribir a mano" queda para un broker que no está registrado en el Hub.
+  const [selectedBroker, setSelectedBroker] = useState<BrokerDirectoryEntry | null>(null);
+  const [brokerQuery, setBrokerQuery] = useState("");
+  const [manualBroker, setManualBroker] = useState(false);
   const [linkedBrokerName, setLinkedBrokerName] = useState("");
   const [linkedBrokerEmail, setLinkedBrokerEmail] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [conflicts, setConflicts] = useState<RosterConflict[] | null>(null);
 
-  const handleSubmit = async () => {
-    if (!user || !name.trim() || !email.trim()) return;
+  const brokerMatches = brokerQuery.trim() ? searchAndSortBrokers(brokers, brokerQuery, "name").slice(0, 6) : [];
+
+  // Cualquier cambio en el formulario invalida el aviso de duplicados anterior.
+  const edit = <T,>(setter: (v: T) => void) => (v: T) => {
+    setter(v);
+    setConflicts(null);
+  };
+
+  const handleSubmit = async (force = false) => {
+    if (!user || !name.trim() || !email.trim() || submitting) return;
+    // Texto escrito en "Buscar broker" sin elegir a nadie: se perdería en silencio y el
+    // cliente quedaría sin broker.
+    if (!selectedBroker && !manualBroker && brokerQuery.trim()) {
+      setError("Elige un broker de la lista o borra la búsqueda para crear el cliente sin broker.");
+      return;
+    }
     setSubmitting(true);
     setError("");
     try {
@@ -709,12 +741,21 @@ function AddRosterClientModal({ onClose, onCreated }: { onClose: () => void; onC
           name: name.trim(),
           email: email.trim(),
           phone: phone.trim() || undefined,
-          linkedBrokerName: linkedBrokerName.trim() || undefined,
-          linkedBrokerEmail: linkedBrokerEmail.trim() || undefined
+          linkedBrokerId: selectedBroker?.uid,
+          linkedBrokerName: !selectedBroker && manualBroker ? linkedBrokerName.trim() || undefined : undefined,
+          linkedBrokerEmail: !selectedBroker && manualBroker ? linkedBrokerEmail.trim() || undefined : undefined,
+          force: force || undefined
         })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 409 && data.code === "conflict" && Array.isArray(data.conflicts)) {
+        setConflicts(data.conflicts as RosterConflict[]);
+        return;
+      }
       if (!res.ok) throw new Error(data.error || "No se pudo crear el cliente.");
+      // El servidor marca al broker como "tiene clientes" si no lo estaba: se refleja en la caché.
+      if (selectedBroker) patchCachedBrokerFlag([selectedBroker.uid], "has_clients");
+      else invalidateBrokerDirectory();
       onCreated();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Error desconocido");
@@ -723,41 +764,143 @@ function AddRosterClientModal({ onClose, onCreated }: { onClose: () => void; onC
     }
   };
 
+  const inputClass =
+    "w-full bg-[#05101F] border border-gray-800 rounded-xl px-3 py-2.5 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-rose-500/50";
+
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
       <motion.div
         initial={{ opacity: 0, scale: 0.95 }}
         animate={{ opacity: 1, scale: 1 }}
         exit={{ opacity: 0, scale: 0.95 }}
-        className="bg-[#0A182D] border border-gray-800 rounded-2xl max-w-md w-full p-6 space-y-4"
+        className="bg-[#0A182D] border border-gray-800 rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto p-6 space-y-4"
       >
         <div className="flex items-center justify-between">
           <h3 className="text-base font-bold text-white">Nuevo Cliente Directo</h3>
-          <button onClick={onClose} className="p-1.5 hover:bg-gray-800 rounded-lg"><X size={16} className="text-gray-400" /></button>
+          <button onClick={onClose} aria-label="Cerrar" className="p-1.5 hover:bg-gray-800 rounded-lg"><X size={16} className="text-gray-400" /></button>
         </div>
         <p className="text-[11px] text-gray-500">
           Para clientes de Reparación de Crédito sin broker real detrás, o donde un miembro del staff es su propio cliente. No pasa por el Master de Casos.
         </p>
         <div className="space-y-3">
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Nombre completo" className="w-full bg-[#05101F] border border-gray-800 rounded-xl px-3 py-2.5 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-rose-500/50" />
-          <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Correo" type="email" className="w-full bg-[#05101F] border border-gray-800 rounded-xl px-3 py-2.5 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-rose-500/50" />
-          <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Teléfono (opcional)" className="w-full bg-[#05101F] border border-gray-800 rounded-xl px-3 py-2.5 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-rose-500/50" />
+          <input value={name} onChange={(e) => edit(setName)(e.target.value)} disabled={submitting} aria-label="Nombre completo" placeholder="Nombre completo" className={inputClass} />
+          <input value={email} onChange={(e) => edit(setEmail)(e.target.value)} disabled={submitting} aria-label="Correo del cliente" placeholder="Correo" type="email" className={inputClass} />
+          <input value={phone} onChange={(e) => setPhone(e.target.value)} aria-label="Teléfono" placeholder="Teléfono (opcional)" className={inputClass} />
+
           <div className="pt-2 border-t border-gray-800 space-y-3">
             <p className="text-[10px] uppercase font-bold text-gray-500">Broker asociado (opcional)</p>
-            <input value={linkedBrokerName} onChange={(e) => setLinkedBrokerName(e.target.value)} placeholder="Nombre del broker" className="w-full bg-[#05101F] border border-gray-800 rounded-xl px-3 py-2.5 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-rose-500/50" />
-            <input value={linkedBrokerEmail} onChange={(e) => setLinkedBrokerEmail(e.target.value)} placeholder="Correo del broker" type="email" className="w-full bg-[#05101F] border border-gray-800 rounded-xl px-3 py-2.5 text-xs text-white placeholder-gray-600 focus:outline-none focus:border-rose-500/50" />
+
+            {selectedBroker ? (
+              <div className="flex items-start justify-between gap-2 p-3 rounded-xl border border-rose-500/30 bg-rose-500/5">
+                <div className="min-w-0 text-xs">
+                  <p className="font-bold text-white truncate">{selectedBroker.name}</p>
+                  <p className="text-gray-400 truncate">{selectedBroker.email || "Sin correo registrado"}</p>
+                  <p className="text-[10px] text-gray-500 mt-0.5">
+                    {selectedBroker.creditRepairClients} cliente{selectedBroker.creditRepairClients === 1 ? "" : "s"} de crédito en el Hub
+                    {selectedBroker.creditRepairFlag ? ` · ${CREDIT_FLAG_LABEL[selectedBroker.creditRepairFlag]}` : ""}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => { setSelectedBroker(null); setConflicts(null); }}
+                  disabled={submitting}
+                  aria-label="Quitar broker"
+                  className="p-1 rounded-md text-gray-400 hover:text-white"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            ) : manualBroker ? (
+              <>
+                <input value={linkedBrokerName} onChange={(e) => setLinkedBrokerName(e.target.value)} aria-label="Nombre del broker" placeholder="Nombre del broker" className={inputClass} />
+                <input value={linkedBrokerEmail} onChange={(e) => setLinkedBrokerEmail(e.target.value)} aria-label="Correo del broker" placeholder="Correo del broker" type="email" className={inputClass} />
+                <button type="button" onClick={() => setManualBroker(false)} className="text-[11px] text-rose-300 hover:text-rose-200 font-bold">
+                  Mejor buscarlo en la lista de brokers
+                </button>
+              </>
+            ) : (
+              <>
+                <input
+                  value={brokerQuery}
+                  onChange={(e) => { setBrokerQuery(e.target.value); setLoadBrokers(true); setError(""); }}
+                  onFocus={() => setLoadBrokers(true)}
+                  disabled={submitting}
+                  aria-label="Buscar broker"
+                  placeholder={brokersLoading && brokers.length === 0 ? "Cargando brokers…" : "Buscar broker por nombre o correo"}
+                  className={inputClass}
+                />
+                {brokersError && (
+                  <p className="text-[11px] text-amber-300">
+                    No se pudo cargar la lista de brokers: {brokersError}{" "}
+                    <button type="button" onClick={() => void reloadBrokers()} className="font-bold underline">Reintentar</button>
+                  </p>
+                )}
+                {brokerMatches.length > 0 && (
+                  <ul className="rounded-xl border border-gray-800 divide-y divide-gray-800 overflow-hidden">
+                    {brokerMatches.map((b) => (
+                      <li key={b.uid}>
+                        <button
+                          type="button"
+                          onClick={() => { setSelectedBroker(b); setBrokerQuery(""); setConflicts(null); setError(""); }}
+                          disabled={submitting}
+                          className="w-full text-left px-3 py-2 text-xs hover:bg-gray-800/60 disabled:opacity-50"
+                        >
+                          <span className="font-bold text-white">{b.name}</span>
+                          <span className="block text-gray-400 truncate">{b.email || "Sin correo registrado"}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {brokerQuery.trim() && brokerMatches.length === 0 && !brokersLoading && !brokersError && (
+                  <p className="text-[11px] text-gray-500">Ningún broker coincide.</p>
+                )}
+                <button type="button" onClick={() => setManualBroker(true)} className="text-[11px] text-gray-400 hover:text-white font-bold">
+                  Su broker no está registrado: escribir a mano
+                </button>
+              </>
+            )}
           </div>
         </div>
-        {error && <p className="text-xs text-red-400">{error}</p>}
-        <button
-          type="button"
-          onClick={handleSubmit}
-          disabled={submitting || !name.trim() || !email.trim()}
-          className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-rose-500 hover:bg-rose-400 disabled:bg-gray-700 disabled:text-gray-500 text-black font-bold rounded-xl text-sm transition-colors"
-        >
-          {submitting ? <Loader2 size={16} className="animate-spin" /> : <UserPlus size={16} />}
-          {submitting ? "Creando..." : "Crear Cliente"}
-        </button>
+
+        {conflicts && (
+          <div role="alert" className="space-y-2 p-3 rounded-xl border border-amber-500/40 bg-amber-500/10">
+            <p className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+              <AlertTriangle size={13} /> Revisa antes de crear: posible duplicado
+            </p>
+            <ul className="list-disc pl-4 space-y-1 text-[11px] text-amber-100">
+              {conflicts.map((c, i) => (
+                <li key={i}>{c.message}</li>
+              ))}
+            </ul>
+            <div className="flex flex-wrap gap-2 pt-1">
+              <button type="button" onClick={() => setConflicts(null)} className="px-3 py-1.5 rounded-lg border border-gray-700 text-gray-200 hover:text-white text-[11px] font-bold">
+                Corregir datos
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSubmit(true)}
+                disabled={submitting}
+                className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-[11px] font-bold disabled:opacity-50"
+              >
+                Crear de todos modos
+              </button>
+            </div>
+          </div>
+        )}
+
+        {error && <p role="alert" className="text-xs text-red-400">{error}</p>}
+        {!conflicts && (
+          <button
+            type="button"
+            onClick={() => void handleSubmit(false)}
+            disabled={submitting || !name.trim() || !email.trim()}
+            className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-rose-500 hover:bg-rose-400 disabled:bg-gray-700 disabled:text-gray-500 text-black font-bold rounded-xl text-sm transition-colors"
+          >
+            {submitting ? <Loader2 size={16} className="animate-spin" /> : <UserPlus size={16} />}
+            {submitting ? "Revisando y creando..." : "Crear Cliente"}
+          </button>
+        )}
       </motion.div>
     </div>
   );
